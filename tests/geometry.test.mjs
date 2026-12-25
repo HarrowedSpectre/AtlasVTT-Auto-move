@@ -145,3 +145,19 @@ test("snapPointToGrid ставит точку в центр клетки", () =>
 	assert.deepEqual(geometry.snapPointToGrid({ x: 75, y: 20 }, 70), { x: 105, y: 35 });
 	assert.deepEqual(geometry.snapPointToGrid({ x: 12, y: 22 }, 70, 10, 20), { x: 45, y: 55 });
 });
+
+test("gridCentersInPolygon возвращает центры клеток внутри полигона", () => {
+	const polygon = [
+		{ x: 0, y: 0 },
+		{ x: 100, y: 0 },
+		{ x: 100, y: 100 },
+		{ x: 0, y: 100 },
+	];
+	const centers = geometry.gridCentersInPolygon(polygon, 50);
+	assert.deepEqual(
+		centers.map((p) => `${p.x},${p.y}`).sort(),
+		["25,25", "25,75", "75,25", "75,75"],
+	);
+	assert.ok(centers.every((point) => geometry.pointInPolygon(point, polygon)));
+	assert.deepEqual(geometry.gridCentersInPolygon(polygon, 0), []);
+});

@@ -198,6 +198,14 @@ export function readInitiative(state: AtlasStoreStateLike | null | undefined): A
 	return raw && typeof raw === 'object' ? raw : null;
 }
 
+/** Сторона токена из состояния карты без построения полной карты сторон. */
+export function readTokenSide(state: AtlasStoreStateLike | null | undefined, tokenId: string): string | null {
+	const entity = state?.objects?.tokens?.[tokenId];
+	if (!entity) return null;
+	const side = tokenSide(entity);
+	return BUILT_IN_SIDES.includes(side) ? side : 'opponents';
+}
+
 function isAtlasView(view: unknown): view is AtlasViewLike {
 	if (!view || typeof view !== 'object') return false;
 	const candidate = view as AtlasViewLike;
@@ -255,7 +263,11 @@ export function findAtlasView(app: App, hostEl?: HTMLElement): AtlasViewLike | n
 }
 
 export function getMapContext(app: App, hostEl?: HTMLElement): AtlasMapContext | null {
-	const view = findAtlasView(app, hostEl);
+	return getMapContextForView(findAtlasView(app, hostEl));
+}
+
+/** Контекст карты по уже известному Atlas-вью (без перебора всех вкладок Obsidian). */
+export function getMapContextForView(view: AtlasViewLike | null): AtlasMapContext | null {
 	if (!view) return null;
 	const renderer = view.renderer;
 	if (!renderer) return null;
@@ -306,9 +318,14 @@ export function clientToWorld(ctx: AtlasMapContext, clientX: number, clientY: nu
 }
 
 /** Координаты карты → экранные (client) координаты окна. */
-export function worldToClient(ctx: AtlasMapContext, x: number, y: number): Point {
+export function worldToClient(
+	ctx: AtlasMapContext,
+	x: number,
+	y: number,
+	canvasRect?: { readonly left: number; readonly top: number },
+): Point {
 	const screen = ctx.viewport.toScreen(x, y);
-	const rect = ctx.canvas.getBoundingClientRect();
+	const rect = canvasRect ?? ctx.canvas.getBoundingClientRect();
 	return { x: rect.left + screen.x, y: rect.top + screen.y };
 }
 

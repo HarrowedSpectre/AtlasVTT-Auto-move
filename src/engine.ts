@@ -17,11 +17,10 @@ export interface TurnGate {
 interface ActiveRunBase {
 	readonly id: string;
 	readonly label: string;
-	readonly startedAt: number;
-	/** Время последнего тика (мс) для расчёта пауз по ходам инициативы. */
+	/** Время последнего тика (мс) для расчёта dt кадра. */
 	lastTick: number;
-	/** Накопленные паузы токенов (сек), пока не их ход. */
-	readonly paused: Map<string, number>;
+	/** Накопленное активное время каждого токена (сек), пока ему разрешено движение. */
+	readonly elapsed: Map<string, number>;
 	readonly positions: Map<string, Point>;
 	moves: AtlasTokenMove[];
 	progress: number;
@@ -98,6 +97,8 @@ function randomWait(range: readonly [number, number] | null): number {
  * Живёт, пока открыт Atlas-вью, поэтому продолжает работать при свёрнутой панели.
  */
 const EMPTY_IDS: ReadonlySet<string> = new Set();
+/** Максимальный шаг времени за кадр (сек): защищает от прыжков после паузы rAF. */
+const MAX_FRAME_DT_SECONDS = 0.25;
 
 export class RouteEngine {
 	private readonly api: AtlasApi;
@@ -146,9 +147,8 @@ export class RouteEngine {
 			id,
 			label,
 			plan,
-			startedAt: performance.now(),
 			lastTick: performance.now(),
-			paused: new Map(),
+			elapsed: new Map(),
 			positions: new Map(),
 			moves: [],
 			progress: 0,
@@ -201,9 +201,8 @@ export class RouteEngine {
 			label,
 			config,
 			states,
-			startedAt: performance.now(),
 			lastTick: performance.now(),
-			paused: new Map(),
+			elapsed: new Map(),
 			positions: new Map(),
 			moves: [],
 			progress: 0,
@@ -326,7 +325,7 @@ export class RouteEngine {
 		const finished: ActiveRun[] = [];
 		const failed: ActiveRun[] = [];
 		for (const run of [...this.runs.values()]) {
-			const dt = Math.min(1, Math.max(0, (now - run.lastTick) / 1000));
+			const dt = Math.min(MAX_FRAME_DT_SECONDS, Math.max(0, (now - run.lastTick) / 1000));
 			run.lastTick = now;
 			let done = true;
 			const moves: AtlasTokenMove[] = [];
@@ -334,8 +333,9 @@ export class RouteEngine {
 			if (run.kind === 'plan') {
 				for (const token of run.plan.tokens) {
 					const allowed = !gateActive || gateIds.has(token.id);
-					if (!allowed) run.paused.set(token.id, (run.paused.get(token.id) ?? 0) + dt);
-					const elapsed = Math.max(0, (now - run.startedAt) / 1000 - (run.paused.get(token.id) ?? 0));
+					const previousElapsed = run.elapsed.get(token.id) ?? 0;
+					const elapsed = allowed ? previousElapsed + dt : previousElapsed;
+					if (allowed) run.elapsed.set(token.id, elapsed);
 					const position = timelinePosition(token.timeline, elapsed);
 					if (!position.finished) done = false;
 					if (position.progress > progress) progress = position.progress;
@@ -349,8 +349,9 @@ export class RouteEngine {
 			} else {
 				for (const state of run.states) {
 					const allowed = !gateActive || gateIds.has(state.id);
-					if (!allowed) run.paused.set(state.id, (run.paused.get(state.id) ?? 0) + dt);
-					const elapsed = Math.max(0, (now - run.startedAt) / 1000 - (run.paused.get(state.id) ?? 0));
+					const previousElapsed = run.elapsed.get(state.id) ?? 0;
+					const elapsed = allowed ? previousElapsed + dt : previousElapsed;
+					if (allowed) run.elapsed.set(state.id, elapsed);
 					if (allowed) this.advanceWanderToken(run, state, elapsed);
 					if (state.phase !== 'done') done = false;
 					const pos: Point = { x: state.pos.x, y: state.pos.y };

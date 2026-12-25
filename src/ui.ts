@@ -1,13 +1,23 @@
 import type { App } from 'obsidian';
 import type { Area } from './areas';
 import { addArea, areaOfToken, assignAreaToken, removeArea, unassignAreaToken } from './areas';
-import type { AtlasApi, AtlasMapContext, AtlasOverlayHost, AtlasTokenHandle } from './atlas';
-import { clientToWorld, getMapContext, snapWorldPoint, worldToClient } from './atlas';
+import type { AtlasApi, AtlasMapContext, AtlasOverlayHost, AtlasStoreStateLike, AtlasTokenHandle, AtlasViewLike } from './atlas';
+import {
+	atlasViewMapPath,
+	clientToWorld,
+	findAtlasView,
+	getMapContextForView,
+	readInitiative,
+	readTokenSide,
+	snapWorldPoint,
+	worldToClient,
+} from './atlas';
 import type { TurnGate, WanderConfig } from './engine';
 import { RouteEngine } from './engine';
 import type { Point } from './geometry';
 import {
 	dist,
+	gridCentersInPolygon,
 	pickRandomPointsInPolygon,
 	pointInPolygon,
 	polygonArea,
@@ -184,6 +194,13 @@ export class AutoMoveController {
 	private refreshTimer: number | null = null;
 	private rafLoop: number | null = null;
 	private stopRectDrag: (() => void) | null = null;
+	private resizeObserver: ResizeObserver | null = null;
+	/** Последний найденный Atlas-вью и кэш его контекста (без перебора вкладок каждый кадр). */
+	private cachedView: AtlasViewLike | null = null;
+	private cachedContext: AtlasMapContext | null = null;
+	private cachedContextAt = 0;
+	/** Нужно ли перерисовать SVG на следующем кадре rAF. */
+	private svgDirty = true;
 	private disposed = false;
 
 	constructor(options: AutoMoveControllerOptions) {
@@ -197,7 +214,7 @@ export class AutoMoveController {
 		this.onClosed = options.onClosed;
 		this.engine = new RouteEngine(
 			this.api,
-			() => getMapContext(this.app, this.host.el),
+			() => this.cachedMapContext(),
 			() => this.onEngineChange(),
 			() => this.turnGate(),
 		);
@@ -560,11 +577,20 @@ export class AutoMoveController {
 		this.root.append(this.svg, this.panel, this.miniBtn);
 		this.host.el.append(this.root);
 		this.applyMiniPosition(this.miniPosition);
+		if (typeof ResizeObserver !== 'undefined') {
+			this.resizeObserver = new ResizeObserver(() => {
+				this.invalidateMapContext();
+				this.svgDirty = true;
+				this.applyMiniPosition(this.miniPosition);
+			});
+			this.resizeObserver.observe(this.root);
+		}
 
 		window.addEventListener('pointerdown', this.onPointerDown, true);
 		window.addEventListener('pointermove', this.onPointerMove, true);
 		window.addEventListener('dblclick', this.onDblClick, true);
 		window.addEventListener('keydown', this.onKeyDown, true);
+		window.addEventListener('wheel', this.onWheel, true);
 
 		try {
 			this.unsubscribe = this.api.tokens.onChange(() => this.onTokensChanged());
@@ -663,19 +689,49 @@ export class AutoMoveController {
 		}
 		this.unsubscribe = null;
 		this.endRectDrag();
+		this.resizeObserver?.disconnect();
+		this.resizeObserver = null;
 		window.removeEventListener('pointerdown', this.onPointerDown, true);
 		window.removeEventListener('pointermove', this.onPointerMove, true);
 		window.removeEventListener('dblclick', this.onDblClick, true);
 		window.removeEventListener('keydown', this.onKeyDown, true);
+		window.removeEventListener('wheel', this.onWheel, true);
 		this.root.remove();
 		this.onClosed();
 	}
 
 	// ---- Сцены и позиция свёрнутой плашки ----
 
+	private currentAtlasView(): AtlasViewLike | null {
+		if (this.cachedView && (!this.cachedView.containerEl || this.cachedView.containerEl.isConnected)) {
+			return this.cachedView;
+		}
+		const view = findAtlasView(this.app, this.host.el);
+		this.cachedView = view;
+		this.invalidateMapContext();
+		return view;
+	}
+
+	/** Кэшированный контекст карты; пересоздаётся по истечении TTL или после явного сброса. */
+	private cachedMapContext(maxAgeMs = 1000): AtlasMapContext | null {
+		const now = performance.now();
+		if (this.cachedContext && now - this.cachedContextAt < maxAgeMs) return this.cachedContext;
+		const ctx = getMapContextForView(this.currentAtlasView());
+		this.cachedContext = ctx;
+		this.cachedContextAt = now;
+		if (!ctx) this.cachedView = null;
+		return ctx;
+	}
+
+	private invalidateMapContext(): void {
+		this.cachedContext = null;
+		this.cachedContextAt = 0;
+	}
+
 	private currentSceneKey(): string | null {
 		try {
-			return getMapContext(this.app, this.host.el)?.mapPath ?? null;
+			const view = this.currentAtlasView();
+			return view ? atlasViewMapPath(view) : null;
 		} catch {
 			return null;
 		}
@@ -687,6 +743,7 @@ export class AutoMoveController {
 		const hadPrevious = this.sceneInitialized;
 		const previousKey = this.sceneKey;
 		this.sceneInitialized = true;
+		this.invalidateMapContext();
 		// Сначала сохраняем предыдущую сцену, пока её данные ещё актуальны.
 		if (hadPrevious && previousKey !== null && this.sceneReady) this.saveSceneNow(previousKey, true);
 		// Ключ и готовность переключаем до остановки движка: события place/onChange,
@@ -960,6 +1017,7 @@ export class AutoMoveController {
 		this.updateUi();
 		// Старт/остановка/завершение прогона — важное изменение, сохраняем сразу.
 		this.flushSceneSave();
+		if (!this.engine.isRunning() && this.sceneReady) this.refreshTokens();
 	}
 
 	// ---- Пошаговый режим Atlas (инициатива) ----
@@ -974,9 +1032,16 @@ export class AutoMoveController {
 	 * токены участников, у которых сейчас ход (в бою по сторонам — токены активной стороны).
 	 */
 	private turnGate(): TurnGate | null {
-		const ctx = getMapContext(this.app, this.host.el);
-		const initiative = ctx?.initiative ?? null;
-		if (!ctx || !initiative || initiative.isActive !== true) return null;
+		const view = this.currentAtlasView();
+		if (!view) return null;
+		let state: AtlasStoreStateLike | null = null;
+		try {
+			state = view.store?.getState?.() ?? null;
+		} catch {
+			state = null;
+		}
+		const initiative = readInitiative(state);
+		if (!initiative || initiative.isActive !== true) return null;
 		if (this.initiativeMode() === 'stop') {
 			return { active: true, tokenIds: new Set(), stopAll: true };
 		}
@@ -990,7 +1055,7 @@ export class AutoMoveController {
 					if (!entry || entry.sitsOut === true || entry.delayed === true) continue;
 					const tokenId = entry.tokenId;
 					if (typeof tokenId !== 'string' || tokenId === '') continue;
-					if (ctx.tokenSides.get(tokenId) === activeSide) tokenIds.add(tokenId);
+					if (readTokenSide(state, tokenId) === activeSide) tokenIds.add(tokenId);
 				}
 			}
 			return { active: true, tokenIds, stopAll: false };
@@ -1007,6 +1072,7 @@ export class AutoMoveController {
 
 	private refreshTokens(): void {
 		this.syncScene();
+		this.invalidateMapContext();
 		const list = this.safeList();
 		this.tokens = list;
 		// Привязки токенов не чистим по текущему списку карты: при открытии сцены он может быть
@@ -1041,7 +1107,7 @@ export class AutoMoveController {
 	}
 
 	private worldAt(event: { clientX: number; clientY: number }): { ctx: AtlasMapContext; world: Point } | null {
-		const ctx = getMapContext(this.app, this.host.el);
+		const ctx = this.cachedMapContext();
 		if (!ctx) return null;
 		return { ctx, world: clientToWorld(ctx, event.clientX, event.clientY) };
 	}
@@ -1049,7 +1115,7 @@ export class AutoMoveController {
 	/** Событие над canvas карты (а не над панелью или UI Atlas). */
 	private canvasHit(event: { target: EventTarget | null; clientX: number; clientY: number }): { ctx: AtlasMapContext; world: Point } | null {
 		if (!this.isDrawing) return null;
-		const ctx = getMapContext(this.app, this.host.el);
+		const ctx = this.cachedMapContext();
 		if (!ctx || event.target !== ctx.canvas) return null;
 		return { ctx, world: clientToWorld(ctx, event.clientX, event.clientY) };
 	}
@@ -1089,18 +1155,29 @@ export class AutoMoveController {
 		this.updateUi();
 	};
 
+	private onWheel = (): void => {
+		if (this.disposed || this.collapsed) return;
+		this.svgDirty = true;
+	};
+
 	private onPointerMove = (event: PointerEvent): void => {
-		if (!this.isDrawing) return;
-		const ctx = getMapContext(this.app, this.host.el);
+		if (!this.isDrawing) {
+			// Перетаскивание/панорамирование карты в обычном режиме меняет привязку SVG.
+			if (!this.collapsed && event.buttons !== 0) this.svgDirty = true;
+			return;
+		}
+		const ctx = this.cachedMapContext();
 		if (!ctx) return;
 		if (event.target !== ctx.canvas && !this.rectDrag) {
 			this.cursorWorld = null;
+			this.svgDirty = true;
 			return;
 		}
 		const world = clientToWorld(ctx, event.clientX, event.clientY);
 		const snapped = this.snap ? snapWorldPoint(ctx, world) : world;
 		if (this.rectDrag) this.rectDrag.current = snapped;
 		if (event.target === ctx.canvas) this.cursorWorld = snapped;
+		this.svgDirty = true;
 	};
 
 	private onDblClick = (event: MouseEvent): void => {
@@ -1219,7 +1296,7 @@ export class AutoMoveController {
 	}
 
 	private startRoute(route: Route): void {
-		const ctx = getMapContext(this.app, this.host.el);
+		const ctx = this.cachedMapContext();
 		if (!ctx) {
 			this.setStatus('status.mapNotFound');
 			return;
@@ -1265,7 +1342,7 @@ export class AutoMoveController {
 	}
 
 	private startAreaMotion(): void {
-		const ctx = getMapContext(this.app, this.host.el);
+		const ctx = this.cachedMapContext();
 		if (!ctx) {
 			this.setStatus('status.mapNotFound');
 			return;
@@ -1296,11 +1373,28 @@ export class AutoMoveController {
 		const polygon = area.points;
 		const minDistance = cell * 0.8;
 		const snapTargets = area.snap;
+		// Для квадратной сетки один раз собираем центры клеток внутри области:
+		// это быстрее и точнее, чем до 600 случайных попыток привязки на каждую цель.
+		const snapCandidates = snapTargets && ctx.grid.type === 'square'
+			? gridCentersInPolygon(polygon, ctx.grid.size, ctx.grid.offsetX, ctx.grid.offsetY)
+			: [];
 		const sampleTarget = (avoid: readonly Point[]): Point | null => {
 			if (!snapTargets) {
 				const sampled = pickRandomPointsInPolygon(polygon, { count: 1, minDistance, avoid });
 				return sampled[0] ?? null;
 			}
+			if (snapCandidates.length > 0) {
+				let farEnough = snapCandidates.filter((candidate) => {
+					for (const other of avoid) {
+						if (dist(candidate, other) < minDistance) return false;
+					}
+					return true;
+				});
+				if (farEnough.length === 0) farEnough = snapCandidates;
+				return farEnough[Math.floor(Math.random() * farEnough.length)]!;
+			}
+			// Неквадратная сетка или область без центров клеток — запасной вариант
+			// через GridSystem Atlas с последующей проверкой попадания в область.
 			for (let attempt = 0; attempt < 600; attempt++) {
 				const raw = pickRandomPointsInPolygon(polygon, { count: 1 })[0];
 				if (!raw) return null;
@@ -1352,7 +1446,10 @@ export class AutoMoveController {
 		const loop = (): void => {
 			if (this.disposed) return;
 			if (!this.collapsed) {
-				this.renderSvg();
+				if (this.svgDirty || this.engine.isRunning()) {
+					this.renderSvg();
+					this.svgDirty = false;
+				}
 				this.updateLiveText();
 			}
 			this.updateMini();
@@ -1363,11 +1460,12 @@ export class AutoMoveController {
 
 	private renderSvg(): void {
 		const nodes: SVGElement[] = [];
-		const ctx = getMapContext(this.app, this.host.el);
+		const ctx = this.cachedMapContext();
 		if (ctx && this.svg.isConnected) {
 			const svgRect = this.svg.getBoundingClientRect();
+			const canvasRect = ctx.canvas.getBoundingClientRect();
 			const toSvg = (point: Point): Point => {
-				const client = worldToClient(ctx, point.x, point.y);
+				const client = worldToClient(ctx, point.x, point.y, canvasRect);
 				return { x: client.x - svgRect.left, y: client.y - svgRect.top };
 			};
 			const linePoints = (points: readonly Point[]): string =>
@@ -1819,6 +1917,7 @@ export class AutoMoveController {
 
 	private updateUi(): void {
 		if (this.disposed) return;
+		this.svgDirty = true;
 		const selected = this.selectedRoute();
 		this.tabPath.classList.toggle('is-active', this.mode === 'path');
 		this.tabArea.classList.toggle('is-active', this.mode === 'area');

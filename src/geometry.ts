@@ -176,3 +176,32 @@ export function snapPointToGrid(point: Point, cellSize: number, offsetX = 0, off
 		y: offsetY + (Math.floor((point.y - offsetY) / cellSize) + 0.5) * cellSize,
 	};
 }
+
+/** Центры клеток квадратной сетки, лежащие внутри многоугольника. */
+export function gridCentersInPolygon(
+	polygon: readonly Point[],
+	cellSize: number,
+	offsetX = 0,
+	offsetY = 0,
+): Point[] {
+	if (!(cellSize > 0) || polygon.length < 3 || polygonArea(polygon) <= 0) return [];
+	const bounds = polygonBounds(polygon);
+	if (!bounds) return [];
+	const startI = Math.floor((bounds.minX - offsetX) / cellSize - 0.5);
+	const endI = Math.ceil((bounds.maxX - offsetX) / cellSize - 0.5);
+	const startJ = Math.floor((bounds.minY - offsetY) / cellSize - 0.5);
+	const endJ = Math.ceil((bounds.maxY - offsetY) / cellSize - 0.5);
+	const cols = endI - startI + 1;
+	const rows = endJ - startJ + 1;
+	if (cols <= 0 || rows <= 0 || cols * rows > 500000) return [];
+	const centers: Point[] = [];
+	for (let j = startJ; j <= endJ; j++) {
+		const y = offsetY + (j + 0.5) * cellSize;
+		for (let i = startI; i <= endI; i++) {
+			const x = offsetX + (i + 0.5) * cellSize;
+			const center = { x, y };
+			if (pointInPolygon(center, polygon)) centers.push(center);
+		}
+	}
+	return centers;
+}

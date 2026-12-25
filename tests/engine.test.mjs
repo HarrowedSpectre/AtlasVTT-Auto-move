@@ -32,11 +32,24 @@ globalThis.window = {
 	},
 };
 
-function runFrame(at) {
+function runSingleFrame(at) {
 	now = at;
 	const callbacks = [...frames.values()];
 	frames.clear();
 	for (const callback of callbacks) callback(now);
+}
+
+/** Продвигает время небольшими кадрами (<= 100 мс), как реальный rAF. */
+function runFrame(at) {
+	if (at < now) throw new Error("time goes backwards");
+	if (at === now) {
+		runSingleFrame(at);
+		return;
+	}
+	while (now < at) {
+		const next = Math.min(at, now + 100);
+		runSingleFrame(next);
+	}
 }
 
 const { RouteEngine } = await import(
@@ -145,7 +158,8 @@ test("гейт инициативы: без активной инициатив�
 	engine.start("r", planFor(["a"]), "Маршрут");
 	runFrame(500);
 	assert.deepEqual(moveMap(placed[placed.length - 1].moves), { a: 50 });
-	runFrame(1000);
+	// Небольшой запас: при покадровом накоплении dt сумма 0.1×10 даёт 0.999… с.
+	runFrame(1100);
 	assert.equal(engine.isRunning("r"), false);
 	const last = placed[placed.length - 1];
 	assert.deepEqual(moveMap(last.moves), { a: 100 });
@@ -213,4 +227,21 @@ test("гейт stopAll закрывает общую транзакцию ист
 	assert.equal(engine.isRunning(), false);
 	assert.equal(history.begins, 1);
 	assert.equal(history.ends, 1);
+});
+
+
+test("большой пропуск кадров ограничивается и не вызывает прыжка вперёд", () => {
+	now = 0;
+	frames.clear();
+	const { api, placed } = makeApi();
+	const engine = new RouteEngine(api, () => null, () => {}, () => null);
+	engine.start("r", planFor(["a"]), "Маршрут");
+	// rAF не вызывался 10 секунд — шаг времени ограничен MAX_FRAME_DT_SECONDS (0.25 с).
+	runSingleFrame(10000);
+	let last = placed[placed.length - 1];
+	assert.deepEqual(moveMap(last.moves), { a: 25 });
+	// Следующий обычный кадр продолжает движение с накопленного времени.
+	runSingleFrame(10050);
+	last = placed[placed.length - 1];
+	assert.deepEqual(moveMap(last.moves), { a: 30 });
 });
