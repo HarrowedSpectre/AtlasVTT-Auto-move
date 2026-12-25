@@ -2,7 +2,7 @@ import type { AtlasApi, AtlasHistoryLike, AtlasMapContext, AtlasTokenMove } from
 import type { Point } from './geometry';
 import { dist } from './geometry';
 import type { MotionPlan, MotionTiming } from './motion';
-import { timelinePosition } from './motion';
+import { nextWaypointTransitionTime, timelinePosition } from './motion';
 
 /** Состояние пошагового режима инициативы Atlas для управления движением. */
 export interface TurnGate {
@@ -12,6 +12,16 @@ export interface TurnGate {
 	tokenIds: ReadonlySet<string>;
 	/** Остановить всё авто-движение (вариант «Остановить всё»). */
 	stopAll?: boolean;
+	/** Режим «один переход за ход»: токен делает один сегмент за уникальный ход. */
+	oneStepPerTurn?: boolean;
+	/** Идентификатор текущего хода инициативы (раунд + активные токены). */
+	turnKey?: string | null;
+}
+
+interface TurnStepState {
+	key: string;
+	target: number | null;
+	completed: boolean;
 }
 
 interface ActiveRunBase {
@@ -22,6 +32,7 @@ interface ActiveRunBase {
 	/** Накопленное активное время каждого токена (сек), пока ему разрешено движение. */
 	readonly elapsed: Map<string, number>;
 	readonly positions: Map<string, Point>;
+	readonly turnSteps: Map<string, TurnStepState>;
 	moves: AtlasTokenMove[];
 	progress: number;
 }
@@ -40,6 +51,10 @@ interface WanderTokenState {
 	phaseStart: number;
 	legDuration: number;
 	waitDuration: number;
+	/** Индивидуальные скорость/шаг токена. */
+	timing: MotionTiming;
+	/** Задержка старта токена, секунд. */
+	startDelay: number;
 }
 
 interface WanderRun extends ActiveRunBase {
@@ -59,6 +74,8 @@ export interface RunInfo {
 export interface WanderTokenStart {
 	id: string;
 	from: Point;
+	timing?: MotionTiming;
+	startDelay?: number;
 }
 
 /** Настройки случайного блуждания токенов в области. */
@@ -74,6 +91,8 @@ export interface WanderConfig {
 	waitRange: readonly [number, number] | null;
 	/** id токенов этого прогона (не считаются препятствиями). */
 	runIds: ReadonlySet<string>;
+	/** Учитывать другие токены карты как препятствия. */
+	avoidOtherTokens?: boolean;
 }
 
 function legDuration(from: Point, to: Point, timing: MotionTiming): number {
@@ -150,6 +169,7 @@ export class RouteEngine {
 			lastTick: performance.now(),
 			elapsed: new Map(),
 			positions: new Map(),
+			turnSteps: new Map(),
 			moves: [],
 			progress: 0,
 		};
@@ -169,7 +189,9 @@ export class RouteEngine {
 		if (this.runs.has(id) || config.tokens.length === 0) return false;
 		const states: WanderTokenState[] = [];
 		for (const token of config.tokens) {
-			const avoid = this.wanderAvoid(config.runIds, states, [token.from]);
+			const timing = token.timing ?? config.timing;
+			const startDelay = Math.max(0, token.startDelay ?? 0);
+			const avoid = this.wanderAvoid(config, states, [token.from]);
 			const target = config.pickTarget(avoid);
 			if (!target) {
 				states.push({
@@ -181,6 +203,8 @@ export class RouteEngine {
 					phaseStart: 0,
 					legDuration: 0,
 					waitDuration: 0,
+					timing,
+					startDelay,
 				});
 				continue;
 			}
@@ -191,8 +215,10 @@ export class RouteEngine {
 				pos: { x: token.from.x, y: token.from.y },
 				phase: 'moving',
 				phaseStart: 0,
-				legDuration: legDuration(token.from, target, config.timing),
+				legDuration: legDuration(token.from, target, timing),
 				waitDuration: 0,
+				timing,
+				startDelay,
 			});
 		}
 		const run: WanderRun = {
@@ -204,6 +230,7 @@ export class RouteEngine {
 			lastTick: performance.now(),
 			elapsed: new Map(),
 			positions: new Map(),
+			turnSteps: new Map(),
 			moves: [],
 			progress: 0,
 		};
@@ -332,12 +359,40 @@ export class RouteEngine {
 			let progress = 0;
 			if (run.kind === 'plan') {
 				for (const token of run.plan.tokens) {
+					const startDelay = Math.max(0, token.startDelay ?? 0);
 					const allowed = !gateActive || gateIds.has(token.id);
-					const previousElapsed = run.elapsed.get(token.id) ?? 0;
-					const elapsed = allowed ? previousElapsed + dt : previousElapsed;
-					if (allowed) run.elapsed.set(token.id, elapsed);
-					const position = timelinePosition(token.timeline, elapsed);
-					if (!position.finished) done = false;
+					let elapsed = run.elapsed.get(token.id) ?? 0;
+					if (allowed) {
+						if (gate?.oneStepPerTurn === true) {
+							const key = gate.turnKey ?? '';
+							let step = run.turnSteps.get(token.id);
+							if (!step || step.key !== key) {
+								const timelineTime = Math.max(0, elapsed - startDelay);
+								const boundary = nextWaypointTransitionTime(token.timeline, timelineTime);
+								step = {
+									key,
+									target: boundary === null ? null : startDelay + boundary,
+									completed: false,
+								};
+								run.turnSteps.set(token.id, step);
+							}
+							if (!step.completed && step.target !== null && elapsed < step.target) {
+								elapsed = Math.min(step.target, elapsed + dt);
+								if (elapsed >= step.target - 1e-6) {
+									step.completed = true;
+									step.target = null;
+								}
+								run.elapsed.set(token.id, elapsed);
+							}
+						} else {
+							elapsed += dt;
+							run.elapsed.set(token.id, elapsed);
+						}
+					}
+					const started = elapsed >= startDelay;
+					const timelineTime = started ? elapsed - startDelay : 0;
+					const position = timelinePosition(token.timeline, timelineTime);
+					if (!started || !position.finished) done = false;
 					if (position.progress > progress) progress = position.progress;
 					const pos: Point = position.point;
 					const previous = run.positions.get(token.id);
@@ -349,10 +404,30 @@ export class RouteEngine {
 			} else {
 				for (const state of run.states) {
 					const allowed = !gateActive || gateIds.has(state.id);
-					const previousElapsed = run.elapsed.get(state.id) ?? 0;
-					const elapsed = allowed ? previousElapsed + dt : previousElapsed;
-					if (allowed) run.elapsed.set(state.id, elapsed);
-					if (allowed) this.advanceWanderToken(run, state, elapsed);
+					let elapsed = run.elapsed.get(state.id) ?? 0;
+					if (allowed) {
+						if (gate?.oneStepPerTurn === true) {
+							const key = gate.turnKey ?? '';
+							let step = run.turnSteps.get(state.id);
+							if (!step || step.key !== key) {
+								step = { key, target: null, completed: false };
+								run.turnSteps.set(state.id, step);
+							}
+							if (!step.completed && state.phase !== 'done') {
+								elapsed += dt;
+								run.elapsed.set(state.id, elapsed);
+								const activeTime = elapsed - state.startDelay;
+								if (activeTime >= 0 && this.advanceWanderToken(run, state, activeTime, true)) {
+									step.completed = true;
+								}
+							}
+						} else {
+							elapsed += dt;
+							run.elapsed.set(state.id, elapsed);
+							const activeTime = elapsed - state.startDelay;
+							if (activeTime >= 0) this.advanceWanderToken(run, state, activeTime, false);
+						}
+					}
 					if (state.phase !== 'done') done = false;
 					const pos: Point = { x: state.pos.x, y: state.pos.y };
 					const previous = run.positions.get(state.id);
@@ -360,10 +435,11 @@ export class RouteEngine {
 					if (!previous || previous.x !== pos.x || previous.y !== pos.y) {
 						moves.push({ id: state.id, x: pos.x, y: pos.y });
 					}
+					const activeTime = Math.max(0, elapsed - state.startDelay);
 					if (state.phase === 'moving') {
-						progress = Math.max(progress, state.legDuration > 0 ? Math.min(1, (elapsed - state.phaseStart) / state.legDuration) : 1);
+						progress = Math.max(progress, state.legDuration > 0 ? Math.min(1, (activeTime - state.phaseStart) / state.legDuration) : 1);
 					} else if (state.phase === 'waiting') {
-						progress = Math.max(progress, state.waitDuration > 0 ? Math.min(1, (elapsed - state.phaseStart) / state.waitDuration) : 1);
+						progress = Math.max(progress, state.waitDuration > 0 ? Math.min(1, (activeTime - state.phaseStart) / state.waitDuration) : 1);
 					}
 				}
 			}
@@ -406,15 +482,15 @@ export class RouteEngine {
 		if (this.runs.size > 0) this.rafId = window.requestAnimationFrame(this.tick);
 	};
 
-	private advanceWanderToken(run: WanderRun, state: WanderTokenState, now: number): void {
-		if (state.phase === 'done') return;
+	private advanceWanderToken(run: WanderRun, state: WanderTokenState, now: number, singleTransition = false): boolean {
+		if (state.phase === 'done') return false;
 		const config = run.config;
 		let guard = 0;
 		while (guard++ < 32) {
 			if (state.phase === 'moving') {
 				const end = state.phaseStart + state.legDuration;
 				if (now < end) {
-					if (config.timing.mode === 'step') {
+					if (state.timing.mode === 'step') {
 						state.pos = { x: state.from.x, y: state.from.y };
 					} else {
 						const k = state.legDuration > 0 ? (now - state.phaseStart) / state.legDuration : 1;
@@ -423,37 +499,37 @@ export class RouteEngine {
 							y: state.from.y + (state.target.y - state.from.y) * k,
 						};
 					}
-					return;
+					return false;
 				}
 				state.pos = { x: state.target.x, y: state.target.y };
 				if (!config.loop) {
 					state.phase = 'done';
-					return;
+					return true;
 				}
 				const wait = randomWait(config.waitRange);
-				if (wait > 0) {
-					state.phase = 'waiting';
-					state.phaseStart = end;
-					state.waitDuration = wait;
-					continue;
-				}
-				if (!this.pickNextWanderTarget(run, state, end)) return;
+				state.phase = 'waiting';
+				state.phaseStart = end;
+				state.waitDuration = wait;
+				if (singleTransition) return true;
+				if (wait > 0) continue;
+				if (!this.pickNextWanderTarget(run, state, end)) return false;
 				continue;
 			}
 			if (state.phase === 'waiting') {
 				const end = state.phaseStart + state.waitDuration;
 				state.pos = { x: state.target.x, y: state.target.y };
-				if (now < end) return;
-				if (!this.pickNextWanderTarget(run, state, end)) return;
+				if (now < end) return false;
+				if (!this.pickNextWanderTarget(run, state, end)) return false;
 				continue;
 			}
-			return;
+			return false;
 		}
+		return false;
 	}
 
 	private pickNextWanderTarget(run: WanderRun, state: WanderTokenState, at: number): boolean {
 		const config = run.config;
-		const avoid = this.wanderAvoid(config.runIds, run.states);
+		const avoid = this.wanderAvoid(config, run.states);
 		const target = config.pickTarget(avoid);
 		if (!target) {
 			state.phase = 'done';
@@ -463,20 +539,22 @@ export class RouteEngine {
 		state.target = { x: target.x, y: target.y };
 		state.phase = 'moving';
 		state.phaseStart = at;
-		state.legDuration = legDuration(state.from, state.target, config.timing);
+		state.legDuration = legDuration(state.from, state.target, state.timing);
 		state.waitDuration = 0;
 		return true;
 	}
 
-	private wanderAvoid(runIds: ReadonlySet<string>, states: readonly WanderTokenState[], extra: readonly Point[] = []): Point[] {
+	private wanderAvoid(config: WanderConfig, states: readonly WanderTokenState[], extra: readonly Point[] = []): Point[] {
 		const avoid: Point[] = [];
-		try {
-			for (const token of this.api.tokens.list()) {
-				if (runIds.has(token.id)) continue;
-				avoid.push({ x: token.x, y: token.y });
+		if (config.avoidOtherTokens !== false) {
+			try {
+				for (const token of this.api.tokens.list()) {
+					if (config.runIds.has(token.id)) continue;
+					avoid.push({ x: token.x, y: token.y });
+				}
+			} catch {
+				/* ignore */
 			}
-		} catch {
-			/* ignore */
 		}
 		for (const state of states) {
 			avoid.push({ x: state.pos.x, y: state.pos.y });
@@ -484,6 +562,47 @@ export class RouteEngine {
 		}
 		for (const point of extra) avoid.push({ x: point.x, y: point.y });
 		return avoid;
+	}
+
+	/** Текущие цели активных прогонов — для подсветки на карте. */
+	activeTargets(): Array<{ runId: string; tokenId: string; x: number; y: number }> {
+		const result: Array<{ runId: string; tokenId: string; x: number; y: number }> = [];
+		for (const run of this.runs.values()) {
+			if (run.kind === 'wander') {
+				for (const state of run.states) {
+					if (state.phase === 'done') continue;
+					result.push({ runId: run.id, tokenId: state.id, x: state.target.x, y: state.target.y });
+				}
+				continue;
+			}
+			for (const token of run.plan.tokens) {
+				const startDelay = Math.max(0, token.startDelay ?? 0);
+				const elapsed = Math.max(0, (run.elapsed.get(token.id) ?? 0) - startDelay);
+				const timeline = token.timeline;
+				if (!timeline.looping && elapsed >= timeline.duration) continue;
+				const inCycle = timeline.looping && elapsed >= timeline.leadDuration;
+				const phases = inCycle ? timeline.cycle : timeline.lead;
+				const local = inCycle
+					? (elapsed - timeline.leadDuration) % Math.max(timeline.cycleDuration, 1e-6)
+					: elapsed;
+				let remaining = local;
+				let target: Point | null = null;
+				for (const phase of phases) {
+					if (phase.duration <= 0) {
+						if (phase.from.x !== phase.to.x || phase.from.y !== phase.to.y) {
+							target = phase.to;
+							break;
+						}
+						continue;
+					}
+					target = phase.to;
+					if (remaining < phase.duration) break;
+					remaining -= phase.duration;
+				}
+				if (target) result.push({ runId: run.id, tokenId: token.id, x: target.x, y: target.y });
+			}
+		}
+		return result;
 	}
 
 	private notify(): void {

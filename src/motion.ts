@@ -20,6 +20,10 @@ export interface MotionEntry {
 	id: string;
 	from: Point;
 	waypoints: readonly MotionWaypoint[];
+	/** Задержка старта токена, секунд (активное время). */
+	startDelay?: number;
+	/** Индивидуальные параметры скорости/шага для этого токена. */
+	timing?: MotionTiming;
 }
 
 /** Фаза временной линии токена: движение or стоянка/мгновенный переход (duration = 0). */
@@ -45,6 +49,8 @@ export interface MotionTimeline {
 export interface MotionToken {
 	id: string;
 	timeline: MotionTimeline;
+	/** Задержка старта токена, секунд. */
+	startDelay: number;
 }
 
 export interface MotionPlan {
@@ -249,7 +255,57 @@ export function makeMotionPlan(
 	const cyclic = loop || reverse;
 	const tokens: MotionToken[] = entries.map((entry) => ({
 		id: entry.id,
-		timeline: buildTimeline(entry, cyclic, reverse, timing),
+		timeline: buildTimeline(entry, cyclic, reverse, entry.timing ?? timing),
+		startDelay: Math.max(0, entry.startDelay ?? 0),
 	}));
 	return { tokens, looping: cyclic && tokens.some((token) => token.timeline.looping) };
+}
+
+function isTransitionPhase(phase: TimedPhase): boolean {
+	return phase.move || (phase.duration === 0 && (phase.from.x !== phase.to.x || phase.from.y !== phase.to.y));
+}
+
+function phaseBoundaries(phases: readonly TimedPhase[]): number[] {
+	const bounds: number[] = [];
+	let time = 0;
+	for (const phase of phases) {
+		time += Math.max(0, phase.duration);
+		if (isTransitionPhase(phase)) bounds.push(time);
+	}
+	return bounds;
+}
+
+function nextBoundary(bounds: readonly number[], time: number): number | null {
+	for (const bound of bounds) {
+		if (bound > time + 1e-6) return bound;
+	}
+	return null;
+}
+
+/**
+ * Время (в секундах временной линии) следующего прибытия в точку маршрута после `time`.
+ * Используется режимом инициативы «один переход за ход». Для нециклического маршрута
+ * возвращает null после последнего перехода.
+ */
+export function nextWaypointTransitionTime(timeline: MotionTimeline, time: number): number | null {
+	const t = Math.max(0, time);
+	if (!timeline.looping) {
+		return nextBoundary(phaseBoundaries(timeline.lead), t);
+	}
+	const leadBounds = phaseBoundaries(timeline.lead);
+	if (t < timeline.leadDuration) {
+		const inLead = nextBoundary(leadBounds, t);
+		if (inLead !== null) return inLead;
+	}
+	const cycleBounds = phaseBoundaries(timeline.cycle);
+	if (cycleBounds.length === 0) return null;
+	const cycleDuration = Math.max(timeline.cycleDuration, 1e-6);
+	if (t < timeline.leadDuration) {
+		return timeline.leadDuration + cycleBounds[0]!;
+	}
+	const local = (t - timeline.leadDuration) % cycleDuration;
+	const cycleIndex = Math.floor((t - timeline.leadDuration) / cycleDuration);
+	const inCycle = nextBoundary(cycleBounds, local);
+	if (inCycle !== null) return timeline.leadDuration + cycleIndex * cycleDuration + inCycle;
+	return timeline.leadDuration + (cycleIndex + 1) * cycleDuration + cycleBounds[0]!;
 }

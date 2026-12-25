@@ -245,3 +245,97 @@ test("большой пропуск кадров ограничивается и
 	last = placed[placed.length - 1];
 	assert.deepEqual(moveMap(last.moves), { a: 30 });
 });
+
+test("индивидуальная задержка старта: токен стоит, затем двигается", () => {
+	now = 0;
+	frames.clear();
+	const { api, placed } = makeApi();
+	const engine = new RouteEngine(api, () => null, () => {}, () => null);
+	const plan = {
+		looping: false,
+		tokens: [{
+			id: "a",
+			startDelay: 1,
+			timeline: {
+				lead: [{ from: { x: 0, y: 0 }, to: { x: 100, y: 0 }, duration: 1, move: true }],
+				cycle: [],
+				leadDuration: 1,
+				cycleDuration: 0,
+				looping: false,
+				duration: 1,
+			},
+		}],
+	};
+	engine.start("r", plan, "Маршрут");
+	runFrame(500);
+	// Пока длится задержка, токен стоит на месте — новых перемещений нет.
+	assert.equal(placed.length, 0);
+	runFrame(1300);
+	let last = placed[placed.length - 1];
+	assert.ok(Math.abs(moveMap(last.moves).a - 30) < 1e-6);
+	runFrame(2300);
+	last = placed[placed.length - 1];
+	assert.ok(Math.abs(moveMap(last.moves).a - 100) < 1e-6);
+	assert.equal(engine.isRunning("r"), false);
+});
+
+test("режим «один переход за ход»: за ход выполняется только один сегмент", () => {
+	now = 0;
+	frames.clear();
+	const { api, placed } = makeApi();
+	let gate = { active: true, tokenIds: new Set(["a"]), oneStepPerTurn: true, turnKey: "turn-1" };
+	const engine = new RouteEngine(api, () => null, () => {}, () => gate);
+	const lead = [
+		{ from: { x: 0, y: 0 }, to: { x: 100, y: 0 }, duration: 1, move: true },
+		{ from: { x: 100, y: 0 }, to: { x: 200, y: 0 }, duration: 1, move: true },
+		{ from: { x: 200, y: 0 }, to: { x: 300, y: 0 }, duration: 1, move: true },
+	];
+	const plan = {
+		looping: false,
+		tokens: [{ id: "a", startDelay: 0, timeline: { lead, cycle: [], leadDuration: 3, cycleDuration: 0, looping: false, duration: 3 } }],
+	};
+	engine.start("r", plan, "Маршрут");
+	// Первый ход: доходим до первой точки и останавливаемся, хотя времени прошло больше.
+	runFrame(1500);
+	let last = placed[placed.length - 1];
+	assert.ok(Math.abs(moveMap(last.moves).a - 100) < 1e-6);
+	assert.equal(engine.isRunning("r"), true);
+
+	// Второй ход: второй сегмент продолжается, пока ход не завершится.
+	gate = { active: true, tokenIds: new Set(["a"]), oneStepPerTurn: true, turnKey: "turn-2" };
+	runFrame(2000);
+	last = placed[placed.length - 1];
+	assert.ok(Math.abs(moveMap(last.moves).a - 150) < 1e-6);
+	runFrame(2400);
+	last = placed[placed.length - 1];
+	assert.ok(Math.abs(moveMap(last.moves).a - 190) < 1e-6);
+	runFrame(2600);
+	last = placed[placed.length - 1];
+	assert.ok(Math.abs(moveMap(last.moves).a - 200) < 1e-6);
+	// Ход ещё идёт, но второй сегмент уже завершён — токен ждёт следующий ход.
+	runFrame(3200);
+	last = placed[placed.length - 1];
+	assert.ok(Math.abs(moveMap(last.moves).a - 200) < 1e-6);
+	assert.equal(engine.isRunning("r"), true);
+
+	// Третий ход: последний сегмент и финиш маршрута.
+	gate = { active: true, tokenIds: new Set(["a"]), oneStepPerTurn: true, turnKey: "turn-3" };
+	runFrame(4200);
+	last = placed[placed.length - 1];
+	assert.ok(Math.abs(moveMap(last.moves).a - 300) < 1e-6);
+	assert.equal(engine.isRunning("r"), false);
+});
+
+test("activeTargets для маршрута возвращает следующую цель движения", () => {
+	now = 0;
+	frames.clear();
+	const { api } = makeApi();
+	const engine = new RouteEngine(api, () => null, () => {}, () => null);
+	engine.start("r", planFor(["a"]), "Маршрут");
+	runFrame(200);
+	const targets = engine.activeTargets();
+	assert.equal(targets.length, 1);
+	assert.equal(targets[0].tokenId, "a");
+	assert.equal(targets[0].x, 100);
+	engine.stopAll();
+});

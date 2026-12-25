@@ -21,8 +21,20 @@ import {
 	pickRandomPointsInPolygon,
 	pointInPolygon,
 	polygonArea,
+	polygonCentroid,
 	rectanglePolygon,
 } from './geometry';
+import {
+	HistoryStack,
+	closestSegment,
+	deleteAreaPoint,
+	deleteRoutePoint,
+	duplicateArea,
+	duplicateRoute,
+	insertAreaPoint,
+	insertRoutePoint,
+	insertionPoint,
+} from './editing';
 import type { MessageKey, LanguageSetting } from './i18n';
 import { t } from './i18n';
 import type { MotionTiming } from './motion';
@@ -31,10 +43,19 @@ import type { Route } from './routes';
 import { addRoute, assignToken, removeRoute, routeOfToken, unassignToken } from './routes';
 import type { StoredScene } from './scenes';
 import { restoreScene, serializeScene } from './scenes';
+import { getTokenMoveSettings, sanitizeSpeedFactor, sanitizeStartDelay, setTokenMoveSettings } from './tokenSettings';
+import type { TokenMoveSettingsMap } from './tokenSettings';
 
 export type AutoMoveMode = 'path' | 'area';
 /** Поведение авто-движения, когда в Atlas включён пошаговый режим (идёт инициатива). */
-export type InitiativeMode = 'continue' | 'stop';
+export type InitiativeMode = 'continue' | 'stop' | 'step';
+
+interface SceneSnapshot {
+	scene: StoredScene;
+	selectedRouteId: string | null;
+	selectedAreaId: string | null;
+	mode: AutoMoveMode;
+}
 
 export interface MiniPosition {
 	left: number;
@@ -153,6 +174,15 @@ export class AutoMoveController {
 	private readonly areaWaitInput: HTMLInputElement;
 	private readonly areaWaitMinInput: HTMLInputElement;
 	private readonly areaWaitMaxInput: HTMLInputElement;
+	private readonly routeNameInput: HTMLInputElement;
+	private readonly routeSpreadInput: HTMLInputElement;
+	private readonly areaNameInput: HTMLInputElement;
+	private readonly areaSpreadInput: HTMLInputElement;
+	private readonly areaAvoidInput: HTMLInputElement;
+	private readonly areaAvoidDistanceInput: HTMLInputElement;
+	private readonly areaPointsListEl: HTMLElement;
+	private readonly undoBtn: HTMLButtonElement;
+	private readonly redoBtn: HTMLButtonElement;
 	private readonly closeAreaBtn: HTMLButtonElement;
 	private readonly runAreaBtn: HTMLButtonElement;
 	private readonly clearAreaBtn: HTMLButtonElement;
@@ -175,7 +205,9 @@ export class AutoMoveController {
 	private lastRoutesSig = '';
 	private lastAreasSig = '';
 	private lastPointsSig = '';
+	private lastAreaPointsSig = '';
 	private lastMiniText = '';
+	private readonly history = new HistoryStack<SceneSnapshot>(50);
 	private readonly routeStatusEls = new Map<string, HTMLElement>();
 	private readonly areaStatusEls = new Map<string, HTMLElement>();
 
@@ -194,6 +226,7 @@ export class AutoMoveController {
 	private refreshTimer: number | null = null;
 	private rafLoop: number | null = null;
 	private stopRectDrag: (() => void) | null = null;
+	private stopPointDrag: (() => void) | null = null;
 	private resizeObserver: ResizeObserver | null = null;
 	/** Последний найденный Atlas-вью и кэш его контекста (без перебора вкладок каждый кадр). */
 	private cachedView: AtlasViewLike | null = null;
@@ -234,6 +267,15 @@ export class AutoMoveController {
 		// Заголовок
 		const header = make('div', 'aam-header');
 		header.append(makeText('span', 'aam-title', 'plugin.name'));
+		this.undoBtn = make('button', 'aam-icon-btn', '↶');
+		this.undoBtn.type = 'button';
+		setStaticTitle(this.undoBtn, 'common.undo');
+		this.undoBtn.addEventListener('click', () => this.undo());
+		this.redoBtn = make('button', 'aam-icon-btn', '↷');
+		this.redoBtn.type = 'button';
+		setStaticTitle(this.redoBtn, 'common.redo');
+		this.redoBtn.addEventListener('click', () => this.redo());
+		header.append(this.undoBtn, this.redoBtn);
 		const collapseBtn = make('button', 'aam-icon-btn', '—');
 		collapseBtn.type = 'button';
 		setStaticTitle(collapseBtn, 'panel.collapseTitle');
@@ -268,6 +310,19 @@ export class AutoMoveController {
 		this.routesListEl = make('div', 'aam-routes');
 
 		this.routeEditorEl = make('div', 'aam-route-editor');
+		const routeNameRow = make('div', 'aam-row aam-name-row');
+		routeNameRow.append(makeText('span', 'aam-label', 'common.nameLabel'));
+		this.routeNameInput = make('input', 'aam-input aam-name-input');
+		this.routeNameInput.type = 'text';
+		this.routeNameInput.addEventListener('change', () => {
+			const route = this.selectedRoute();
+			if (!route) return;
+			const name = this.routeNameInput.value.trim();
+			if (name) route.name = name;
+			this.updateUi();
+			this.flushSceneSave();
+		});
+		routeNameRow.append(this.routeNameInput);
 		const loopLabel = make('label', 'aam-check');
 		this.loopInput = make('input');
 		this.loopInput.type = 'checkbox';
@@ -331,6 +386,24 @@ export class AutoMoveController {
 		this.modeValueUnit = make('span', 'aam-unit', t('units.cellsPerSec'));
 		moveRow.append(this.modeSelect, this.modeValueInput, this.modeValueUnit);
 
+		const routeSpreadRow = make('div', 'aam-row aam-move-row');
+		const routeSpreadLabel = make('label', 'aam-field');
+		routeSpreadLabel.append(makeText('span', '', 'routes.startSpreadLabel'));
+		this.routeSpreadInput = make('input', 'aam-input');
+		this.routeSpreadInput.type = 'number';
+		this.routeSpreadInput.min = '0';
+		this.routeSpreadInput.step = '0.5';
+		this.routeSpreadInput.addEventListener('change', () => {
+			const route = this.selectedRoute();
+			if (!route) return;
+			const value = Number(this.routeSpreadInput.value);
+			route.startSpread = Number.isFinite(value) && value >= 0 ? value : 0;
+			this.updateUi();
+			this.flushSceneSave();
+		});
+		routeSpreadLabel.append(this.routeSpreadInput, make('span', 'aam-unit', t('units.seconds')));
+		routeSpreadRow.append(routeSpreadLabel);
+
 		this.pathHint = make('div', 'aam-hint', '');
 		const pathButtons = make('div', 'aam-buttons');
 		this.runPathBtn = make('button', 'aam-btn aam-btn-primary', t('common.start'));
@@ -341,20 +414,24 @@ export class AutoMoveController {
 		this.undoPathBtn.addEventListener('click', () => {
 			const route = this.selectedRoute();
 			if (!route || route.points.length === 0 || this.engine.isRunning(route.id)) return;
+			this.recordHistory();
 			route.points.pop();
 			this.updateUi();
+			this.flushSceneSave();
 		});
 		this.clearPathBtn.addEventListener('click', () => {
 			const route = this.selectedRoute();
 			if (!route || route.points.length === 0 || this.engine.isRunning(route.id)) return;
+			this.recordHistory();
 			route.points = [];
 			this.updateUi();
+			this.flushSceneSave();
 		});
 		pathButtons.append(this.runPathBtn, this.undoPathBtn, this.clearPathBtn);
 
 		const pointsLabel = makeText('div', 'aam-label', 'routes.waitPointsLabel');
 		this.pointsListEl = make('div', 'aam-points');
-		this.routeEditorEl.append(routeOptionsRow, moveRow, this.pathHint, pathButtons, pointsLabel, this.pointsListEl);
+		this.routeEditorEl.append(routeNameRow, routeOptionsRow, moveRow, routeSpreadRow, this.pathHint, pathButtons, pointsLabel, this.pointsListEl);
 
 		// Токены выбранного маршрута
 		const routeTokensHeader = make('div', 'aam-row aam-row-between');
@@ -395,6 +472,19 @@ export class AutoMoveController {
 		this.areasListEl = make('div', 'aam-routes');
 
 		this.areaEditorEl = make('div', 'aam-route-editor aam-area-editor');
+		const areaNameRow = make('div', 'aam-row aam-name-row');
+		areaNameRow.append(makeText('span', 'aam-label', 'common.nameLabel'));
+		this.areaNameInput = make('input', 'aam-input aam-name-input');
+		this.areaNameInput.type = 'text';
+		this.areaNameInput.addEventListener('change', () => {
+			const area = this.selectedArea();
+			if (!area) return;
+			const name = this.areaNameInput.value.trim();
+			if (name) area.name = name;
+			this.updateUi();
+			this.flushSceneSave();
+		});
+		areaNameRow.append(this.areaNameInput);
 		const shapeRow = make('label', 'aam-field');
 		shapeRow.append(makeText('span', '', 'areas.shapeLabel'));
 		this.areaShapeSelect = make('select', 'aam-select');
@@ -482,6 +572,54 @@ export class AutoMoveController {
 		waitRow.append(this.areaWaitMaxInput, make('span', 'aam-unit', t('units.seconds')));
 		areaOptions.append(areaLoopLabel, areaSnapLabel, areaWaitLabel, waitRow);
 
+		const areaExtraRow = make('div', 'aam-row aam-token-options');
+		const areaSpreadLabel = make('label', 'aam-field');
+		areaSpreadLabel.append(makeText('span', '', 'areas.startSpreadLabel'));
+		this.areaSpreadInput = make('input', 'aam-input');
+		this.areaSpreadInput.type = 'number';
+		this.areaSpreadInput.min = '0';
+		this.areaSpreadInput.step = '0.5';
+		this.areaSpreadInput.addEventListener('change', () => {
+			const area = this.selectedArea();
+			if (!area) return;
+			const value = Number(this.areaSpreadInput.value);
+			area.startSpread = Number.isFinite(value) && value >= 0 ? value : 0;
+			this.updateUi();
+			this.flushSceneSave();
+		});
+		areaSpreadLabel.append(this.areaSpreadInput, make('span', 'aam-unit', t('units.seconds')));
+
+		const areaAvoidLabel = make('label', 'aam-check');
+		this.areaAvoidInput = make('input');
+		this.areaAvoidInput.type = 'checkbox';
+		this.areaAvoidInput.addEventListener('change', () => {
+			const area = this.selectedArea();
+			if (!area) return;
+			area.avoidOtherTokens = this.areaAvoidInput.checked;
+			this.updateUi();
+			this.flushSceneSave();
+		});
+		areaAvoidLabel.append(this.areaAvoidInput, makeText('span', '', 'areas.avoidOthers'));
+
+		const areaAvoidDistanceLabel = make('label', 'aam-field');
+		areaAvoidDistanceLabel.append(makeText('span', '', 'areas.avoidDistanceLabel'));
+		this.areaAvoidDistanceInput = make('input', 'aam-input');
+		this.areaAvoidDistanceInput.type = 'number';
+		this.areaAvoidDistanceInput.min = '0';
+		this.areaAvoidDistanceInput.step = '0.5';
+		setStaticTitle(this.areaAvoidDistanceInput, 'areas.avoidDistanceTitle');
+		this.areaAvoidDistanceInput.addEventListener('change', () => {
+			const area = this.selectedArea();
+			if (!area) return;
+			const value = Number(this.areaAvoidDistanceInput.value);
+			area.avoidDistanceCells = Number.isFinite(value) && value >= 0 ? value : 1;
+			this.updateUi();
+			this.flushSceneSave();
+		});
+		areaAvoidDistanceLabel.append(this.areaAvoidDistanceInput);
+		areaExtraRow.append(areaSpreadLabel, areaAvoidLabel, areaAvoidDistanceLabel);
+		areaOptions.append(areaExtraRow);
+
 		const areaButtons = make('div', 'aam-buttons');
 		this.closeAreaBtn = makeText('button', 'aam-btn', 'areas.close');
 		this.runAreaBtn = make('button', 'aam-btn aam-btn-primary', t('areas.run'));
@@ -492,10 +630,12 @@ export class AutoMoveController {
 		this.clearAreaBtn.addEventListener('click', () => {
 			const area = this.selectedArea();
 			if (!area) return;
+			this.recordHistory();
 			area.points = [];
 			area.closed = false;
 			this.endRectDrag();
 			this.updateUi();
+			this.flushSceneSave();
 		});
 		areaButtons.append(this.closeAreaBtn, this.runAreaBtn, this.clearAreaBtn);
 
@@ -522,8 +662,10 @@ export class AutoMoveController {
 		});
 		areaTokensActions.append(allAreaBtn, noneAreaBtn);
 		areaTokensHeader.append(areaTokensActions);
+		const areaPointsLabel = makeText('div', 'aam-label', 'areas.verticesLabel');
+		this.areaPointsListEl = make('div', 'aam-points');
 		this.areaTokenListEl = make('div', 'aam-tokens');
-		this.areaEditorEl.append(shapeRow, this.areaHint, areaOptions, areaButtons, areaTokensHeader, this.areaTokenListEl);
+		this.areaEditorEl.append(areaNameRow, shapeRow, this.areaHint, areaOptions, areaButtons, areaPointsLabel, this.areaPointsListEl, areaTokensHeader, this.areaTokenListEl);
 		this.areaSection.append(areasHeader, this.areasListEl, this.areaEditorEl);
 
 		// Общие настройки
@@ -548,10 +690,13 @@ export class AutoMoveController {
 		continueOption.value = 'continue';
 		const stopOption = makeText('option', undefined, 'common.initiativeStop');
 		stopOption.value = 'stop';
-		this.initiativeSelect.append(continueOption, stopOption);
+		const initiativeStepOption = makeText('option', undefined, 'common.initiativeStep');
+		initiativeStepOption.value = 'step';
+		this.initiativeSelect.append(continueOption, stopOption, initiativeStepOption);
 		this.initiativeSelect.value = this.initiativeMode();
 		this.initiativeSelect.addEventListener('change', () => {
-			const mode: InitiativeMode = this.initiativeSelect.value === 'stop' ? 'stop' : 'continue';
+			const value = this.initiativeSelect.value;
+			const mode: InitiativeMode = value === 'stop' ? 'stop' : value === 'step' ? 'step' : 'continue';
 			this.patchSettings({ initiativeMode: mode });
 			this.statusKey = '';
 			this.updateUi();
@@ -586,6 +731,7 @@ export class AutoMoveController {
 			this.resizeObserver.observe(this.root);
 		}
 
+		this.svg.addEventListener('pointerdown', this.onSvgPointerDown);
 		window.addEventListener('pointerdown', this.onPointerDown, true);
 		window.addEventListener('pointermove', this.onPointerMove, true);
 		window.addEventListener('dblclick', this.onDblClick, true);
@@ -657,6 +803,7 @@ export class AutoMoveController {
 		this.lastRoutesSig = '';
 		this.lastAreasSig = '';
 		this.lastPointsSig = '';
+		this.lastAreaPointsSig = '';
 		this.lastTokensSig = '';
 		this.lastMiniText = '';
 		this.updateUi();
@@ -688,6 +835,7 @@ export class AutoMoveController {
 			/* ignore */
 		}
 		this.unsubscribe = null;
+		this.endPointDrag();
 		this.endRectDrag();
 		this.resizeObserver?.disconnect();
 		this.resizeObserver = null;
@@ -787,10 +935,13 @@ export class AutoMoveController {
 		this.lastRoutesSig = '';
 		this.lastAreasSig = '';
 		this.lastPointsSig = '';
+		this.lastAreaPointsSig = '';
 		this.lastTokensSig = '';
+		this.history.clear();
 		this.statusKey = '';
 		this.drawArmed = false;
 		this.cursorWorld = null;
+		this.endPointDrag();
 		this.endRectDrag();
 	}
 
@@ -816,6 +967,224 @@ export class AutoMoveController {
 			this.sceneSaveTimer = null;
 		}
 		this.saveSceneNow(undefined, true);
+	}
+
+	// ---- История рисования ----
+
+	private snapshot(): SceneSnapshot {
+		return {
+			scene: serializeScene(this.routes, this.areas),
+			selectedRouteId: this.selectedRouteId,
+			selectedAreaId: this.selectedAreaId,
+			mode: this.mode,
+		};
+	}
+
+	private recordHistory(): void {
+		if (this.engine.isRunning()) return;
+		this.history.push(JSON.parse(JSON.stringify(this.snapshot())) as SceneSnapshot);
+	}
+
+	private applySnapshot(data: SceneSnapshot): void {
+		const restored = restoreScene(JSON.parse(JSON.stringify(data.scene)));
+		this.endPointDrag();
+		this.endRectDrag();
+		this.routes = restored.routes;
+		this.areas = restored.areas;
+		if (this.routes.length === 0) this.routes.push(addRoute(this.routes, [], this.routeDefaults()));
+		if (this.areas.length === 0) this.areas.push(addArea(this.areas));
+		this.selectedRouteId = data.selectedRouteId && this.routes.some((route) => route.id === data.selectedRouteId)
+			? data.selectedRouteId
+			: (this.routes[0]?.id ?? null);
+		this.selectedAreaId = data.selectedAreaId && this.areas.some((area) => area.id === data.selectedAreaId)
+			? data.selectedAreaId
+			: (this.areas[0]?.id ?? null);
+		this.mode = data.mode;
+		this.lastRoutesSig = '';
+		this.lastAreasSig = '';
+		this.lastPointsSig = '';
+		this.lastAreaPointsSig = '';
+		this.lastTokensSig = '';
+		this.statusKey = '';
+		this.updateUi();
+		this.flushSceneSave();
+	}
+
+	private undo(): void {
+		if (this.disposed || this.engine.isRunning()) return;
+		const previous = this.history.undo(JSON.parse(JSON.stringify(this.snapshot())) as SceneSnapshot);
+		if (previous) this.applySnapshot(previous);
+	}
+
+	private redo(): void {
+		if (this.disposed || this.engine.isRunning()) return;
+		const next = this.history.redo(JSON.parse(JSON.stringify(this.snapshot())) as SceneSnapshot);
+		if (next) this.applySnapshot(next);
+	}
+
+	private duplicateRouteById(id: string): void {
+		if (this.engine.isRunning()) return;
+		this.recordHistory();
+		const copy = duplicateRoute(this.routes, id, t('common.copySuffix'));
+		if (!copy) return;
+		this.selectedRouteId = copy.id;
+		this.mode = 'path';
+		this.statusKey = '';
+		this.lastRoutesSig = '';
+		this.updateUi();
+		this.flushSceneSave();
+	}
+
+	private duplicateAreaById(id: string): void {
+		if (this.engine.isRunning()) return;
+		this.recordHistory();
+		const copy = duplicateArea(this.areas, id, t('common.copySuffix'));
+		if (!copy) return;
+		this.selectedAreaId = copy.id;
+		this.mode = 'area';
+		this.statusKey = '';
+		this.lastAreasSig = '';
+		this.updateUi();
+		this.flushSceneSave();
+	}
+
+	// ---- Перетаскивание точек и вершин мышью ----
+
+	private onSvgPointerDown = (event: PointerEvent): void => {
+		if (this.disposed || this.collapsed || event.button !== 0) return;
+		const target = event.target as Element | null;
+		const handle = target && typeof target.closest === 'function' ? target.closest('[data-aam-handle]') : null;
+		if (!handle) return;
+		const kind = handle.getAttribute('data-aam-handle');
+		const index = Number(handle.getAttribute('data-aam-index'));
+		if ((kind !== 'route' && kind !== 'area') || !Number.isInteger(index)) return;
+		event.preventDefault();
+		event.stopPropagation();
+		this.beginPointDrag(kind, index);
+	};
+
+	private beginPointDrag(kind: 'route' | 'area', index: number): void {
+		this.endPointDrag();
+		const before = JSON.parse(JSON.stringify(this.snapshot())) as SceneSnapshot;
+		let recorded = false;
+		const onMove = (event: PointerEvent): void => {
+			const hit = this.worldAt(event);
+			if (!hit) return;
+			const world = this.snap ? snapWorldPoint(hit.ctx, hit.world) : hit.world;
+			const point = kind === 'route' ? this.selectedRoute()?.points[index] : this.selectedArea()?.points[index];
+			if (!point || (point.x === world.x && point.y === world.y)) return;
+			if (!recorded) {
+				this.history.push(before);
+				recorded = true;
+			}
+			point.x = world.x;
+			point.y = world.y;
+			this.svgDirty = true;
+		};
+		const finish = (): void => {
+			this.endPointDrag();
+			if (!recorded) return;
+			this.lastPointsSig = '';
+			this.lastAreaPointsSig = '';
+			this.statusKey = '';
+			this.updateUi();
+			this.flushSceneSave();
+		};
+		window.addEventListener('pointermove', onMove, true);
+		window.addEventListener('pointerup', finish, true);
+		window.addEventListener('pointercancel', finish, true);
+		this.stopPointDrag = () => {
+			window.removeEventListener('pointermove', onMove, true);
+			window.removeEventListener('pointerup', finish, true);
+			window.removeEventListener('pointercancel', finish, true);
+			this.stopPointDrag = null;
+		};
+	}
+
+	private endPointDrag(): void {
+		this.stopPointDrag?.();
+		this.stopPointDrag = null;
+	}
+
+	// ---- Список вершин области ----
+
+	private areaPointsSig(): string {
+		const area = this.selectedArea();
+		if (!area) return '';
+		return `${area.id}|${area.points.map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(';')}`;
+	}
+
+	private renderAreaPointsList(): void {
+		const area = this.selectedArea();
+		const rows: HTMLElement[] = [];
+		if (!area || area.points.length === 0) {
+			if (area) rows.push(make('div', 'aam-empty', t('areas.noPointsYet')));
+		} else {
+			area.points.forEach((_point, index) => {
+				const row = make('div', 'aam-point-row');
+				row.append(make('span', 'aam-point-num', `#${index + 1}`));
+				const insert = make('button', 'aam-icon-btn', '＋');
+				insert.type = 'button';
+				insert.title = t('areas.insertVertexTitle');
+				insert.addEventListener('click', () => {
+					const current = this.selectedArea();
+					if (!current) return;
+					this.recordHistory();
+					insertAreaPoint(current, index, insertionPoint(current.points, index, this.cellSize()));
+					this.statusKey = '';
+					this.updateUi();
+					this.flushSceneSave();
+				});
+				const remove = make('button', 'aam-icon-btn', '×');
+				remove.type = 'button';
+				remove.title = t('areas.deleteVertexTitle');
+				remove.addEventListener('click', () => {
+					const current = this.selectedArea();
+					if (!current) return;
+					this.recordHistory();
+					deleteAreaPoint(current, index);
+					this.statusKey = '';
+					this.updateUi();
+					this.flushSceneSave();
+				});
+				row.append(insert, remove);
+				rows.push(row);
+			});
+		}
+		this.areaPointsListEl.replaceChildren(...rows);
+	}
+
+	// ---- Индивидуальные настройки токенов ----
+
+	private makeTokenSettingsInputs(settings: TokenMoveSettingsMap | undefined, tokenId: string): HTMLElement {
+		const box = make('span', 'aam-token-settings');
+		const current = getTokenMoveSettings(settings, tokenId);
+		const delay = make('input', 'aam-input aam-token-delay');
+		delay.type = 'number';
+		delay.min = '0';
+		delay.step = '0.5';
+		delay.value = String(current.startDelay);
+		delay.title = t('tokens.startDelayTitle');
+		delay.addEventListener('change', () => {
+			if (!settings) return;
+			setTokenMoveSettings(settings, tokenId, { startDelay: sanitizeStartDelay(Number(delay.value)) });
+			delay.value = String(getTokenMoveSettings(settings, tokenId).startDelay);
+			this.flushSceneSave();
+		});
+		const speed = make('input', 'aam-input aam-token-speed');
+		speed.type = 'number';
+		speed.min = '0.1';
+		speed.step = '0.1';
+		speed.value = String(current.speedFactor);
+		speed.title = t('tokens.speedFactorTitle');
+		speed.addEventListener('change', () => {
+			if (!settings) return;
+			setTokenMoveSettings(settings, tokenId, { speedFactor: sanitizeSpeedFactor(Number(speed.value)) });
+			speed.value = String(getTokenMoveSettings(settings, tokenId).speedFactor);
+			this.flushSceneSave();
+		});
+		box.append(delay, speed);
+		return box;
 	}
 
 	private onMiniPointerDown = (event: PointerEvent): void => {
@@ -1023,7 +1392,8 @@ export class AutoMoveController {
 	// ---- Пошаговый режим Atlas (инициатива) ----
 
 	private initiativeMode(): InitiativeMode {
-		return this.getSettings().initiativeMode === 'stop' ? 'stop' : 'continue';
+		const mode = this.getSettings().initiativeMode;
+		return mode === 'stop' || mode === 'step' ? mode : 'continue';
 	}
 
 	/**
@@ -1042,9 +1412,15 @@ export class AutoMoveController {
 		}
 		const initiative = readInitiative(state);
 		if (!initiative || initiative.isActive !== true) return null;
-		if (this.initiativeMode() === 'stop') {
+		const mode = this.initiativeMode();
+		if (mode === 'stop') {
 			return { active: true, tokenIds: new Set(), stopAll: true };
 		}
+		const turnKey = (activeIds: ReadonlySet<string>): string | null => {
+			if (activeIds.size === 0) return null;
+			const round = typeof initiative.round === 'number' ? initiative.round : 0;
+			return `${round}|${[...activeIds].sort().join(',')}`;
+		};
 		const tokenIds = new Set<string>();
 		const entries = Array.isArray(initiative.entries) ? initiative.entries : [];
 		const sides = initiative.sides && typeof initiative.sides === 'object' ? initiative.sides : null;
@@ -1058,14 +1434,26 @@ export class AutoMoveController {
 					if (readTokenSide(state, tokenId) === activeSide) tokenIds.add(tokenId);
 				}
 			}
-			return { active: true, tokenIds, stopAll: false };
+			return {
+				active: true,
+				tokenIds,
+				stopAll: false,
+				oneStepPerTurn: mode === 'step',
+				turnKey: turnKey(tokenIds),
+			};
 		}
 		for (const entry of entries) {
 			if (!entry || entry.isActive !== true || entry.delayed === true) continue;
 			const tokenId = entry.tokenId;
 			if (typeof tokenId === 'string' && tokenId !== '') tokenIds.add(tokenId);
 		}
-		return { active: true, tokenIds, stopAll: false };
+		return {
+			active: true,
+			tokenIds,
+			stopAll: false,
+			oneStepPerTurn: mode === 'step',
+			turnKey: turnKey(tokenIds),
+		};
 	}
 
 	// ---- Токены ----
@@ -1131,9 +1519,11 @@ export class AutoMoveController {
 		if (this.mode === 'path') {
 			const route = this.selectedRoute();
 			if (!route || event.detail >= 2) return;
+			this.recordHistory();
 			route.points.push(world);
 			this.statusKey = '';
 			this.updateUi();
+			this.flushSceneSave();
 			return;
 		}
 		const area = this.selectedArea();
@@ -1146,6 +1536,7 @@ export class AutoMoveController {
 			this.closePolygon();
 			return;
 		}
+		this.recordHistory();
 		if (area.closed) {
 			area.points = [];
 			area.closed = false;
@@ -1153,6 +1544,7 @@ export class AutoMoveController {
 		area.points.push(world);
 		this.statusKey = '';
 		this.updateUi();
+		this.flushSceneSave();
 	};
 
 	private onWheel = (): void => {
@@ -1182,19 +1574,46 @@ export class AutoMoveController {
 
 	private onDblClick = (event: MouseEvent): void => {
 		if (!this.isDrawing) return;
-		if (this.mode !== 'area') return;
-		const area = this.selectedArea();
-		if (!area || area.shape !== 'polygon' || area.closed) return;
 		const hit = this.canvasHit(event);
 		if (!hit) return;
+		if (this.mode === 'path') {
+			const route = this.selectedRoute();
+			if (!route || route.points.length < 2) return;
+			const segment = closestSegment(route.points, hit.world, false);
+			if (!segment) return;
+			event.preventDefault();
+			event.stopPropagation();
+			this.recordHistory();
+			insertRoutePoint(route, segment.index, segment.point);
+			this.statusKey = '';
+			this.updateUi();
+			this.flushSceneSave();
+			return;
+		}
+		const area = this.selectedArea();
+		if (!area || area.shape !== 'polygon') return;
+		if (!area.closed) {
+			event.preventDefault();
+			event.stopPropagation();
+			this.closePolygon();
+			return;
+		}
+		if (area.points.length < 2) return;
+		const segment = closestSegment(area.points, hit.world, true);
+		if (!segment) return;
 		event.preventDefault();
 		event.stopPropagation();
-		this.closePolygon();
+		this.recordHistory();
+		insertAreaPoint(area, segment.index, segment.point);
+		this.statusKey = '';
+		this.updateUi();
+		this.flushSceneSave();
 	};
 
 	private closePolygon(): void {
 		const area = this.selectedArea();
 		if (!area || area.closed || area.points.length < 3) return;
+		this.recordHistory();
 		const eps = Math.max(1, this.cellSize() * 0.15);
 		while (area.points.length > 3) {
 			const last = area.points[area.points.length - 1]!;
@@ -1205,6 +1624,7 @@ export class AutoMoveController {
 		if (area.points.length >= 3) {
 			area.closed = true;
 			this.updateUi();
+			this.flushSceneSave();
 		}
 	}
 
@@ -1228,9 +1648,11 @@ export class AutoMoveController {
 			const wideEnough = Math.abs(drag.current.x - drag.start.x) > minSide && Math.abs(drag.current.y - drag.start.y) > minSide;
 			const area = this.selectedArea();
 			if (wideEnough && area) {
+				this.recordHistory();
 				area.points = rectanglePolygon(drag.start, drag.current);
 				area.closed = true;
 				this.statusKey = '';
+				this.flushSceneSave();
 			} else {
 				this.statusKey = 'status.areaTooSmall';
 			}
@@ -1257,16 +1679,31 @@ export class AutoMoveController {
 	}
 
 	private onKeyDown = (event: KeyboardEvent): void => {
-		if (this.disposed || this.collapsed || event.key !== 'Escape') return;
+		if (this.disposed || this.collapsed) return;
 		const target = event.target as HTMLElement | null;
 		if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
-		if (!this.drawArmed) return;
+		if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z') {
+			event.preventDefault();
+			event.stopPropagation();
+			if (event.shiftKey) this.redo();
+			else this.undo();
+			return;
+		}
+		if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'y') {
+			event.preventDefault();
+			event.stopPropagation();
+			this.redo();
+			return;
+		}
+		if (event.key !== 'Escape' || !this.drawArmed) return;
 		if (this.mode === 'area') {
 			const area = this.selectedArea();
 			if (area && !area.closed && (area.points.length > 0 || this.rectDrag)) {
+				this.recordHistory();
 				area.points = [];
 				this.endRectDrag();
 				this.updateUi();
+				this.flushSceneSave();
 				event.stopPropagation();
 			} else {
 				this.setDrawArmed(false);
@@ -1275,8 +1712,10 @@ export class AutoMoveController {
 		}
 		const route = this.selectedRoute();
 		if (route && route.points.length > 0) {
+			this.recordHistory();
 			route.points.pop();
 			this.updateUi();
+			this.flushSceneSave();
 			event.stopPropagation();
 		} else {
 			this.setDrawArmed(false);
@@ -1324,11 +1763,22 @@ export class AutoMoveController {
 			speedPxPerSec: Math.max(0.1, route.speedCellsPerSec) * cell,
 			stepSeconds: Math.max(0.05, route.stepSeconds),
 		};
-		const entries = targets.map((token) => ({
-			id: token.id,
-			from: { x: token.x, y: token.y },
-			waypoints: route.points,
-		}));
+		const spread = Math.max(0, route.startSpread);
+		const entries = targets.map((token) => {
+			const settings = getTokenMoveSettings(route.tokenSettings, token.id);
+			const factor = settings.speedFactor > 0 ? settings.speedFactor : 1;
+			const tokenTiming: MotionTiming = route.moveMode === 'step'
+				? { mode: 'step', speedPxPerSec: timing.speedPxPerSec, stepSeconds: Math.max(0.05, route.stepSeconds / factor) }
+				: { mode: 'speed', speedPxPerSec: Math.max(0.1, route.speedCellsPerSec * factor) * cell, stepSeconds: timing.stepSeconds };
+			const delay = Math.max(0, settings.startDelay) + (spread > 0 ? Math.random() * spread : 0);
+			return {
+				id: token.id,
+				from: { x: token.x, y: token.y },
+				waypoints: route.points,
+				timing: tokenTiming,
+				startDelay: delay,
+			};
+		});
 		const plan = makeMotionPlan(entries, route.loop || route.reverse, timing, route.reverse);
 		if (!this.engine.start(route.id, plan, route.name)) {
 			this.setStatus('status.routeStartFailed');
@@ -1371,7 +1821,9 @@ export class AutoMoveController {
 		}
 		const cell = this.cellSize();
 		const polygon = area.points;
-		const minDistance = cell * 0.8;
+		const avoidOtherTokens = area.avoidOtherTokens !== false;
+		const avoidDistanceCells = Math.max(0, area.avoidDistanceCells ?? 1);
+		const minDistance = avoidOtherTokens ? Math.max(cell * 0.8, avoidDistanceCells * cell) : cell * 0.8;
 		const snapTargets = area.snap;
 		// Для квадратной сетки один раз собираем центры клеток внутри области:
 		// это быстрее и точнее, чем до 600 случайных попыток привязки на каждую цель.
@@ -1420,13 +1872,25 @@ export class AutoMoveController {
 		const waitRange: readonly [number, number] | null = area.loop && area.randomWait
 			? [Math.max(0, area.waitMin), Math.max(0, area.waitMax)]
 			: null;
+		const spread = Math.max(0, area.startSpread);
 		const config: WanderConfig = {
-			tokens: targets.map((token) => ({ id: token.id, from: { x: token.x, y: token.y } })),
+			tokens: targets.map((token) => {
+				const settings = getTokenMoveSettings(area.tokenSettings, token.id);
+				const factor = settings.speedFactor > 0 ? settings.speedFactor : 1;
+				const delay = Math.max(0, settings.startDelay) + (spread > 0 ? Math.random() * spread : 0);
+				return {
+					id: token.id,
+					from: { x: token.x, y: token.y },
+					timing: { mode: 'speed', speedPxPerSec: Math.max(0.01, timing.speedPxPerSec * factor), stepSeconds: timing.stepSeconds },
+					startDelay: delay,
+				};
+			}),
 			pickTarget: sampleTarget,
 			timing,
 			loop: area.loop,
 			waitRange,
 			runIds,
+			avoidOtherTokens,
 		};
 		const label = area.loop ? t('areas.runLoopLabel', { name: area.name }) : area.name;
 		if (!this.engine.startWander(area.id, config, label)) {
@@ -1470,19 +1934,77 @@ export class AutoMoveController {
 			};
 			const linePoints = (points: readonly Point[]): string =>
 				points.map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ');
+			const cell = this.cellSize();
+			const cellStart = toSvg({ x: 0, y: 0 });
+			const cellEnd = toSvg({ x: cell, y: 0 });
+			const tokenRadius = Math.max(10, dist(cellStart, cellEnd) * 0.55);
+
+			const pushLabel = (text: string, at: Point, color: string, strong: boolean): void => {
+				if (!text) return;
+				const label = svgEl('text', {
+					class: `aam-map-label${strong ? ' is-selected' : ''}`,
+					x: at.x.toFixed(1),
+					y: at.y.toFixed(1),
+					'text-anchor': 'middle',
+					style: `fill:${color};`,
+				});
+				label.textContent = text;
+				nodes.push(label);
+			};
+			const pushArrow = (from: Point, to: Point, color: string, strong: boolean): void => {
+				const dx = to.x - from.x;
+				const dy = to.y - from.y;
+				const len = Math.hypot(dx, dy);
+				if (len < 18) return;
+				const ux = dx / len;
+				const uy = dy / len;
+				const size = strong ? 7 : 5.5;
+				const midX = (from.x + to.x) / 2;
+				const midY = (from.y + to.y) / 2;
+				const tipX = midX + ux * size;
+				const tipY = midY + uy * size;
+				const baseX = midX - ux * size * 0.6;
+				const baseY = midY - uy * size * 0.6;
+				const px = -uy * size * 0.6;
+				const py = ux * size * 0.6;
+				nodes.push(svgEl('polygon', {
+					class: 'aam-route-arrow',
+					points: `${tipX.toFixed(1)},${tipY.toFixed(1)} ${(baseX + px).toFixed(1)},${(baseY + py).toFixed(1)} ${(baseX - px).toFixed(1)},${(baseY - py).toFixed(1)}`,
+					style: `fill:${color};`,
+				}));
+			};
+			const pushTokenHighlights = (tokenIds: ReadonlySet<string>, color: string, strong: boolean): void => {
+				for (const tokenId of tokenIds) {
+					const token = this.tokens.find((item) => item.id === tokenId);
+					if (!token) continue;
+					const center = toSvg(token);
+					nodes.push(svgEl('circle', {
+						class: `aam-token-highlight${strong ? ' is-selected' : ''}`,
+						cx: center.x.toFixed(1),
+						cy: center.y.toFixed(1),
+						r: (tokenRadius * (strong ? 1 : 0.85)).toFixed(1),
+						style: `stroke:${color};`,
+					}));
+				}
+			};
 
 			if (this.mode === 'path') {
 				for (const route of this.routes) {
 					if (route.points.length === 0) continue;
 					const selected = route.id === this.selectedRouteId;
 					const running = this.engine.isRunning(route.id);
+					const strong = selected || running;
 					const points = route.points.map((point) => toSvg(point));
+					pushTokenHighlights(route.tokenIds, route.color, strong);
 					if (points.length >= 2) {
 						nodes.push(svgEl('polyline', {
 							class: 'aam-route-line',
 							points: linePoints(points),
-							style: `stroke:${route.color};stroke-width:${selected || running ? 3 : 2};`,
+							style: `stroke:${route.color};stroke-width:${strong ? 3 : 2};`,
 						}));
+						for (let i = 0; i < points.length - 1; i++) {
+							pushArrow(route.reverse ? points[i + 1]! : points[i]!, route.reverse ? points[i]! : points[i + 1]!, route.color, strong);
+						}
 					}
 					if (route.loop && points.length >= 2) {
 						const first = points[0]!;
@@ -1495,7 +2017,10 @@ export class AutoMoveController {
 							y2: first.y.toFixed(1),
 							style: `stroke:${route.color};`,
 						}));
+						pushArrow(route.reverse ? first : last, route.reverse ? last : first, route.color, strong);
 					}
+					const labelAt = points[0]!;
+					pushLabel(route.name, { x: labelAt.x, y: labelAt.y - 20 }, route.color, selected);
 					if (selected) {
 						if (this.cursorWorld) {
 							const last = points[points.length - 1]!;
@@ -1510,10 +2035,12 @@ export class AutoMoveController {
 						}
 						points.forEach((point, index) => {
 							nodes.push(svgEl('circle', {
-								class: 'aam-waypoint',
+								class: 'aam-waypoint aam-drag-handle',
 								cx: point.x.toFixed(1),
 								cy: point.y.toFixed(1),
 								r: 11,
+								'data-aam-handle': 'route',
+								'data-aam-index': index,
 								style: `fill:${route.color};`,
 							}));
 							const label = svgEl('text', {
@@ -1552,15 +2079,17 @@ export class AutoMoveController {
 				for (const area of this.areas) {
 					const isSelected = area.id === this.selectedAreaId;
 					const running = this.engine.isRunning(area.id);
+					const strong = isSelected || running;
 					const drag = isSelected ? this.rectDrag : null;
 					const polygon = drag ? rectanglePolygon(drag.start, drag.current) : area.points;
 					if (polygon.length === 0) continue;
 					const points = polygon.map((point) => toSvg(point));
 					const closed = drag ? true : area.closed;
+					pushTokenHighlights(area.tokenIds, area.color, strong);
 					nodes.push(svgEl(closed ? 'polygon' : 'polyline', {
 						class: closed ? 'aam-area-polygon' : 'aam-area-draft',
 						points: linePoints(points),
-						style: `stroke:${area.color};stroke-width:${isSelected || running ? 2.5 : 1.5};${closed ? `fill:${area.color}22;` : ''}`,
+						style: `stroke:${area.color};stroke-width:${strong ? 2.5 : 1.5};${closed ? `fill:${area.color}22;` : ''}`,
 					}));
 					if (isSelected && !closed && this.cursorWorld) {
 						const last = points[points.length - 1]!;
@@ -1573,16 +2102,39 @@ export class AutoMoveController {
 							y2: cursor.y.toFixed(1),
 						}));
 					}
-					for (const point of points) {
-						nodes.push(svgEl('circle', {
-							class: 'aam-area-vertex',
+					const centroid = polygonCentroid(points);
+					if (centroid) pushLabel(area.name, { x: centroid.x, y: centroid.y - 4 }, area.color, isSelected);
+					points.forEach((point, index) => {
+						const attrs: Record<string, string | number> = {
+							class: `aam-area-vertex${isSelected ? ' aam-drag-handle' : ''}`,
 							cx: point.x.toFixed(1),
 							cy: point.y.toFixed(1),
-							r: isSelected ? 4 : 3,
+							r: isSelected ? 5 : 3,
 							style: `fill:${area.color};`,
-						}));
-					}
+						};
+						if (isSelected) {
+							attrs['data-aam-handle'] = 'area';
+							attrs['data-aam-index'] = index;
+						}
+						nodes.push(svgEl('circle', attrs));
+					});
 				}
+			}
+
+			for (const target of this.engine.activeTargets()) {
+				const point = toSvg({ x: target.x, y: target.y });
+				nodes.push(svgEl('circle', {
+					class: 'aam-target-ring',
+					cx: point.x.toFixed(1),
+					cy: point.y.toFixed(1),
+					r: 11,
+				}));
+				nodes.push(svgEl('circle', {
+					class: 'aam-target-dot',
+					cx: point.x.toFixed(1),
+					cy: point.y.toFixed(1),
+					r: 3,
+				}));
 			}
 		}
 		this.svg.replaceChildren(...nodes);
@@ -1724,7 +2276,31 @@ export class AutoMoveController {
 					this.updateUi();
 				});
 				label.append(input, make('span', 'aam-unit', t('units.seconds')));
-				row.append(label);
+				const insert = make('button', 'aam-icon-btn', '＋');
+				insert.type = 'button';
+				insert.title = t('routes.insertPointTitle');
+				insert.addEventListener('click', () => {
+					const current = this.selectedRoute();
+					if (!current) return;
+					this.recordHistory();
+					insertRoutePoint(current, index, insertionPoint(current.points, index, this.cellSize()));
+					this.statusKey = '';
+					this.updateUi();
+					this.flushSceneSave();
+				});
+				const remove = make('button', 'aam-icon-btn', '×');
+				remove.type = 'button';
+				remove.title = t('routes.deletePointTitle');
+				remove.addEventListener('click', () => {
+					const current = this.selectedRoute();
+					if (!current) return;
+					this.recordHistory();
+					deleteRoutePoint(current, index);
+					this.statusKey = '';
+					this.updateUi();
+					this.flushSceneSave();
+				});
+				row.append(label, insert, remove);
 				rows.push(row);
 			});
 		}
@@ -1735,7 +2311,11 @@ export class AutoMoveController {
 		const tokensPart = this.tokens.map((token) => `${token.id}:${token.name}`).join(',');
 		const routesPart = this.routes.map((route) => `${route.id}:${[...route.tokenIds].sort().join('+')}`).join(';');
 		const areasPart = this.areas.map((area) => `${area.id}:${[...area.tokenIds].sort().join('+')}`).join(';');
-		return `${this.mode}|${this.selectedRouteId ?? ''}|${this.selectedAreaId ?? ''}|${tokensPart}|${routesPart}|${areasPart}`;
+		const settingsPart = [...this.routes, ...this.areas]
+			.map((item) => Object.entries(item.tokenSettings).sort(([a], [b]) => a.localeCompare(b))
+				.map(([id, value]) => `${id}=${value.startDelay}/${value.speedFactor}`).join(','))
+			.join('|');
+		return `${this.mode}|${this.selectedRouteId ?? ''}|${this.selectedAreaId ?? ''}|${tokensPart}|${routesPart}|${areasPart}|${settingsPart}`;
 	}
 
 	private renderRoutes(): void {
@@ -1766,6 +2346,13 @@ export class AutoMoveController {
 			else if (route.loop) infoBits.push(t('common.loopShort'));
 			const info = make('div', 'aam-route-info', infoBits.join(' · '));
 			main.append(top, info);
+			const dup = make('button', 'aam-icon-btn', '⧉');
+			dup.type = 'button';
+			dup.title = t('routes.duplicateTitle');
+			dup.addEventListener('click', (event) => {
+				event.stopPropagation();
+				this.duplicateRouteById(route.id);
+			});
 			const del = make('button', 'aam-icon-btn aam-route-del', '×');
 			del.type = 'button';
 			del.title = t('routes.deleteTitle');
@@ -1773,7 +2360,7 @@ export class AutoMoveController {
 				event.stopPropagation();
 				this.deleteRoute(route.id);
 			});
-			row.append(dot, main, del);
+			row.append(dot, main, dup, del);
 			row.addEventListener('click', () => this.selectRoute(route.id));
 			rows.push(row);
 		}
@@ -1807,6 +2394,13 @@ export class AutoMoveController {
 			if (area.randomWait) infoBits.push(t('areas.infoWait', { min: area.waitMin, max: area.waitMax }));
 			const info = make('div', 'aam-route-info', infoBits.join(' · '));
 			main.append(top, info);
+			const dup = make('button', 'aam-icon-btn', '⧉');
+			dup.type = 'button';
+			dup.title = t('areas.duplicateTitle');
+			dup.addEventListener('click', (event) => {
+				event.stopPropagation();
+				this.duplicateAreaById(area.id);
+			});
 			const del = make('button', 'aam-icon-btn aam-route-del', '×');
 			del.type = 'button';
 			del.title = t('areas.deleteTitle');
@@ -1814,7 +2408,7 @@ export class AutoMoveController {
 				event.stopPropagation();
 				this.deleteArea(area.id);
 			});
-			row.append(dot, main, del);
+			row.append(dot, main, dup, del);
 			row.addEventListener('click', () => this.selectArea(area.id));
 			rows.push(row);
 		}
@@ -1831,12 +2425,14 @@ export class AutoMoveController {
 			rows: HTMLElement[],
 			tokenIds: ReadonlySet<string>,
 			unbind: (tokenId: string) => void,
+			settings: TokenMoveSettingsMap | undefined,
 		): void => {
 			for (const tokenId of tokenIds) {
 				if (onMapIds.has(tokenId)) continue;
 				const row = make('div', 'aam-token aam-token-missing');
 				row.append(make('span', 'aam-token-name', tokenId));
 				row.append(make('span', 'aam-token-other', t('tokens.missingOnMap')));
+				if (settings?.[tokenId]) row.append(this.makeTokenSettingsInputs(settings, tokenId));
 				const remove = make('button', 'aam-icon-btn aam-route-del', '×');
 				remove.type = 'button';
 				remove.title = t('tokens.removeMissing');
@@ -1858,7 +2454,8 @@ export class AutoMoveController {
 				pathRows.push(make('div', 'aam-empty', t('routes.noRouteTokenHint')));
 			} else {
 				for (const token of this.tokens) {
-					const row = make('label', 'aam-token');
+					const row = make('div', 'aam-token');
+					const check = make('label', 'aam-token-check');
 					const box = make('input');
 					box.type = 'checkbox';
 					box.checked = selected.tokenIds.has(token.id);
@@ -1870,9 +2467,11 @@ export class AutoMoveController {
 						this.updateUi();
 						this.flushSceneSave();
 					});
-					row.append(box, make('span', 'aam-token-name', token.name || token.id));
+					check.append(box, make('span', 'aam-token-name', token.name || token.id));
+					row.append(check);
 					const other = routeOfToken(this.routes, token.id);
 					if (other && other.id !== selected.id) row.append(make('span', 'aam-token-other', `→ ${other.name}`));
+					if (selected.tokenIds.has(token.id)) row.append(this.makeTokenSettingsInputs(selected.tokenSettings, token.id));
 					pathRows.push(row);
 				}
 			}
@@ -1880,7 +2479,8 @@ export class AutoMoveController {
 				areaRows.push(make('div', 'aam-empty', t('areas.noAreaTokenHint')));
 			} else {
 				for (const token of this.tokens) {
-					const row = make('label', 'aam-token');
+					const row = make('div', 'aam-token');
+					const check = make('label', 'aam-token-check');
 					const box = make('input');
 					box.type = 'checkbox';
 					box.checked = selectedArea.tokenIds.has(token.id);
@@ -1892,9 +2492,11 @@ export class AutoMoveController {
 						this.updateUi();
 						this.flushSceneSave();
 					});
-					row.append(box, make('span', 'aam-token-name', token.name || token.id));
+					check.append(box, make('span', 'aam-token-name', token.name || token.id));
+					row.append(check);
 					const other = areaOfToken(this.areas, token.id);
 					if (other && other.id !== selectedArea.id) row.append(make('span', 'aam-token-other', `→ ${other.name}`));
+					if (selectedArea.tokenIds.has(token.id)) row.append(this.makeTokenSettingsInputs(selectedArea.tokenSettings, token.id));
 					areaRows.push(row);
 				}
 			}
@@ -1903,13 +2505,13 @@ export class AutoMoveController {
 			appendMissing(pathRows, selected.tokenIds, (tokenId) => {
 				const current = this.selectedRoute();
 				if (current) unassignToken(this.routes, current.id, tokenId);
-			});
+			}, selected.tokenSettings);
 		}
 		if (selectedArea) {
 			appendMissing(areaRows, selectedArea.tokenIds, (tokenId) => {
 				const current = this.selectedArea();
 				if (current) unassignAreaToken(this.areas, current.id, tokenId);
-			});
+			}, selectedArea.tokenSettings);
 		}
 		this.tokenListEl.replaceChildren(...pathRows);
 		this.areaTokenListEl.replaceChildren(...areaRows);
@@ -1935,6 +2537,10 @@ export class AutoMoveController {
 
 		this.routeEditorEl.hidden = !selected;
 		const selectedRunning = !!selected && this.engine.isRunning(selected.id);
+		this.routeNameInput.value = selected?.name ?? '';
+		this.routeNameInput.disabled = !selected || selectedRunning;
+		this.routeSpreadInput.value = String(selected?.startSpread ?? 0);
+		this.routeSpreadInput.disabled = !selected || selectedRunning;
 		this.loopInput.disabled = !selected || selectedRunning;
 		this.loopInput.checked = selected?.loop ?? false;
 		this.reverseInput.disabled = !selected || selectedRunning;
@@ -1968,6 +2574,14 @@ export class AutoMoveController {
 		this.areaEditorEl.hidden = !area;
 		const areaRunning = !!area && this.engine.isRunning(area.id);
 		const areaReady = !!area && area.closed && area.points.length >= 3 && polygonArea(area.points) > 0;
+		this.areaNameInput.value = area?.name ?? '';
+		this.areaNameInput.disabled = !area || areaRunning;
+		this.areaSpreadInput.value = String(area?.startSpread ?? 0);
+		this.areaSpreadInput.disabled = !area || areaRunning;
+		this.areaAvoidInput.checked = area?.avoidOtherTokens !== false;
+		this.areaAvoidInput.disabled = !area || areaRunning;
+		this.areaAvoidDistanceInput.value = String(area?.avoidDistanceCells ?? 1);
+		this.areaAvoidDistanceInput.disabled = !area || areaRunning || area?.avoidOtherTokens === false;
 		this.runAreaBtn.textContent = areaRunning ? t('common.stop') : t('areas.run');
 		this.runAreaBtn.classList.toggle('aam-btn-danger', areaRunning);
 		this.runAreaBtn.classList.toggle('aam-btn-primary', !areaRunning);
@@ -1994,6 +2608,8 @@ export class AutoMoveController {
 		this.stopAllBtn.hidden = !hasRuns;
 		this.stopAllBtn.disabled = !hasRuns;
 		this.initiativeSelect.value = this.initiativeMode();
+		this.undoBtn.disabled = hasRuns || !this.history.canUndo();
+		this.redoBtn.disabled = hasRuns || !this.history.canRedo();
 
 		const armed = this.isDrawing;
 		this.pathHint.textContent = armed
@@ -2009,6 +2625,11 @@ export class AutoMoveController {
 		if (pointsSig !== this.lastPointsSig) {
 			this.lastPointsSig = pointsSig;
 			this.renderPointsList();
+		}
+		const areaPointsSig = this.areaPointsSig();
+		if (areaPointsSig !== this.lastAreaPointsSig) {
+			this.lastAreaPointsSig = areaPointsSig;
+			this.renderAreaPointsList();
 		}
 
 		const tokensSig = this.tokensSig();

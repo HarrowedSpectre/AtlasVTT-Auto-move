@@ -86,7 +86,7 @@ export default class AtlasAutoMovePlugin extends Plugin {
 			stepSeconds: sanitizeSpeed(saved?.stepSeconds, DEFAULT_SETTINGS.stepSeconds),
 			snapToGrid: saved?.snapToGrid === true,
 			miniPosition: parseMiniPosition(saved?.miniPosition),
-			initiativeMode: saved?.initiativeMode === 'stop' ? 'stop' : 'continue',
+			initiativeMode: saved?.initiativeMode === 'stop' ? 'stop' : saved?.initiativeMode === 'step' ? 'step' : 'continue',
 			autoOpen: saved?.autoOpen !== false,
 			language: saved?.language === 'ru' || saved?.language === 'en' ? saved.language : 'auto',
 		};
@@ -423,9 +423,10 @@ class AutoMoveSettingTab extends PluginSettingTab {
 			.addDropdown((dropdown) => dropdown
 				.addOption('continue', t('settings.initiative.continue'))
 				.addOption('stop', t('settings.initiative.stop'))
-				.setValue(this.plugin.settings.initiativeMode === 'stop' ? 'stop' : 'continue')
+				.addOption('step', t('settings.initiative.step'))
+				.setValue(this.plugin.settings.initiativeMode ?? 'continue')
 				.onChange((value) => {
-					this.plugin.settings.initiativeMode = value === 'stop' ? 'stop' : 'continue';
+					this.plugin.settings.initiativeMode = value === 'stop' ? 'stop' : value === 'step' ? 'step' : 'continue';
 					void this.plugin.saveSettings();
 				}));
 		new Setting(containerEl)

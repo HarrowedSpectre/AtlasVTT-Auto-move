@@ -1,6 +1,7 @@
 import type { Point } from './geometry';
 import { t } from './i18n';
 import { ROUTE_COLORS } from './routes';
+import type { TokenMoveSettingsMap } from './tokenSettings';
 
 export type AreaShape = 'polygon' | 'rect';
 
@@ -21,6 +22,14 @@ export interface Area {
 	waitMin: number;
 	waitMax: number;
 	tokenIds: Set<string>;
+	/** Индивидуальные настройки токенов (задержка старта, множитель скорости). */
+	tokenSettings: TokenMoveSettingsMap;
+	/** Случайный разброс времени старта токенов, секунд. */
+	startSpread: number;
+	/** Учитывать другие токены как препятствия при выборе случайной цели. */
+	avoidOtherTokens: boolean;
+	/** Минимальная дистанция до других токенов, клеток. */
+	avoidDistanceCells: number;
 }
 
 export const AREA_COLORS: readonly string[] = ROUTE_COLORS;
@@ -55,6 +64,10 @@ export function createArea(areas: readonly Area[], tokenIds: readonly string[] =
 		waitMin: 1,
 		waitMax: 5,
 		tokenIds: new Set(),
+		tokenSettings: {},
+		startSpread: 0,
+		avoidOtherTokens: true,
+		avoidDistanceCells: 1,
 	};
 	for (const tokenId of tokenIds) area.tokenIds.add(tokenId);
 	return area;

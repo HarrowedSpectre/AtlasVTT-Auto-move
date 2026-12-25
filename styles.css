@@ -540,3 +540,95 @@
 .aam-token-missing .aam-token-other {
 	color: var(--text-warning);
 }
+
+/* Редактирование: имена, вершины, индивидуальные настройки токенов */
+.aam-name-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.aam-name-row .aam-name-input {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.aam-name-row .aam-label {
+	white-space: nowrap;
+}
+
+.aam-token-settings {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex: 0 0 auto;
+}
+
+.aam-token-settings .aam-input {
+	width: 50px;
+	padding: 1px 4px;
+	font-size: 11px;
+}
+
+.aam-point-row .aam-icon-btn {
+	width: 20px;
+	height: 20px;
+	font-size: 13px;
+}
+
+.aam-drag-handle {
+	pointer-events: all;
+	cursor: grab;
+}
+
+.aam-drag-handle:active {
+	cursor: grabbing;
+}
+
+/* Наглядность на карте */
+.aam-map-label {
+	font-size: 12px;
+	font-weight: 700;
+	paint-order: stroke;
+	stroke: rgba(0, 0, 0, 0.75);
+	stroke-width: 3px;
+	stroke-linejoin: round;
+	pointer-events: none;
+	user-select: none;
+	opacity: 0.85;
+}
+
+.aam-map-label.is-selected {
+	opacity: 1;
+}
+
+.aam-route-arrow {
+	stroke: rgba(0, 0, 0, 0.35);
+	stroke-width: 1px;
+	pointer-events: none;
+}
+
+.aam-token-highlight {
+	fill: none;
+	stroke-width: 2px;
+	stroke-dasharray: 6 4;
+	opacity: 0.55;
+	pointer-events: none;
+}
+
+.aam-token-highlight.is-selected {
+	stroke-width: 2.5px;
+	opacity: 0.95;
+}
+
+.aam-target-ring {
+	fill: none;
+	stroke: #f97316;
+	stroke-width: 2.5px;
+	pointer-events: none;
+}
+
+.aam-target-dot {
+	fill: #f97316;
+	pointer-events: none;
+}

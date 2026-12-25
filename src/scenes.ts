@@ -2,6 +2,8 @@ import type { Area, AreaShape } from './areas';
 import { AREA_COLORS, nextAreaId } from './areas';
 import type { Point } from './geometry';
 import { t } from './i18n';
+import { sanitizeAvoidDistance, sanitizeSpread, sanitizeTokenMoveSettings } from './tokenSettings';
+import type { TokenMoveSettingsMap } from './tokenSettings';
 import type { Route, RouteMoveMode, RoutePoint } from './routes';
 import { ROUTE_COLORS, nextRouteId } from './routes';
 
@@ -17,6 +19,8 @@ export interface StoredRoute {
 	moveMode: RouteMoveMode;
 	speedCellsPerSec: number;
 	stepSeconds: number;
+	tokenSettings: TokenMoveSettingsMap;
+	startSpread: number;
 }
 
 /** Сохранённая область случайного перемещения сцены (без Set — пригодный для JSON). */
@@ -33,6 +37,10 @@ export interface StoredArea {
 	waitMin: number;
 	waitMax: number;
 	tokenIds: string[];
+	tokenSettings: TokenMoveSettingsMap;
+	startSpread: number;
+	avoidOtherTokens: boolean;
+	avoidDistanceCells: number;
 }
 
 /** JSON-пригодное состояние сцены для data.json. */
@@ -112,6 +120,8 @@ export function restoreRoute(raw: unknown, index: number, usedIds: Set<string>):
 		moveMode: readMoveMode(raw.moveMode),
 		speedCellsPerSec: positiveNumber(raw.speedCellsPerSec, 6),
 		stepSeconds: positiveNumber(raw.stepSeconds, 1),
+		tokenSettings: sanitizeTokenMoveSettings(raw.tokenSettings),
+		startSpread: sanitizeSpread(raw.startSpread),
 	};
 }
 
@@ -152,6 +162,10 @@ export function restoreArea(raw: unknown, index: number, usedIds: Set<string>): 
 		waitMin,
 		waitMax,
 		tokenIds: new Set(readStringArray(raw.tokenIds)),
+		tokenSettings: sanitizeTokenMoveSettings(raw.tokenSettings),
+		startSpread: sanitizeSpread(raw.startSpread),
+		avoidOtherTokens: raw.avoidOtherTokens !== false,
+		avoidDistanceCells: sanitizeAvoidDistance(raw.avoidDistanceCells),
 	};
 }
 
@@ -198,6 +212,8 @@ export function serializeScene(routes: readonly Route[], areas: readonly Area[])
 			moveMode: route.moveMode,
 			speedCellsPerSec: route.speedCellsPerSec,
 			stepSeconds: route.stepSeconds,
+			tokenSettings: sanitizeTokenMoveSettings(route.tokenSettings),
+			startSpread: sanitizeSpread(route.startSpread),
 		})),
 		areas: areas.map((area) => ({
 			id: area.id,
@@ -212,6 +228,10 @@ export function serializeScene(routes: readonly Route[], areas: readonly Area[])
 			waitMin: area.waitMin,
 			waitMax: area.waitMax,
 			tokenIds: [...area.tokenIds],
+			tokenSettings: sanitizeTokenMoveSettings(area.tokenSettings),
+			startSpread: sanitizeSpread(area.startSpread),
+			avoidOtherTokens: area.avoidOtherTokens !== false,
+			avoidDistanceCells: sanitizeAvoidDistance(area.avoidDistanceCells),
 		})),
 	};
 }

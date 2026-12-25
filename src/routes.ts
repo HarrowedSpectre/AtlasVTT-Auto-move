@@ -1,5 +1,6 @@
 import type { Point } from './geometry';
 import { t } from './i18n';
+import type { TokenMoveSettingsMap } from './tokenSettings';
 
 export type RouteMoveMode = 'speed' | 'step';
 
@@ -26,6 +27,10 @@ export interface Route {
 	moveMode: RouteMoveMode;
 	speedCellsPerSec: number;
 	stepSeconds: number;
+	/** Индивидуальные настройки токенов (задержка старта, множитель скорости). */
+	tokenSettings: TokenMoveSettingsMap;
+	/** Случайный разброс времени старта токенов, секунд. */
+	startSpread: number;
 }
 
 export const ROUTE_COLORS: readonly string[] = [
@@ -71,6 +76,8 @@ export function createRoute(routes: readonly Route[], tokenIds: readonly string[
 		moveMode: 'speed',
 		speedCellsPerSec: positiveOr(defaults.speedCellsPerSec, 6),
 		stepSeconds: positiveOr(defaults.stepSeconds, 1),
+		tokenSettings: {},
+		startSpread: 0,
 	};
 	for (const tokenId of tokenIds) route.tokenIds.add(tokenId);
 	return route;
