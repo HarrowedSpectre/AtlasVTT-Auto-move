@@ -50,6 +50,35 @@ export interface AtlasApi {
 	readonly views: { readonly overlayHost: () => Promise<AtlasOverlayHost | null> };
 }
 
+/** Версия Atlas VTT и API, с которыми протестирован плагин. */
+export const TESTED_ATLAS_VERSION = '0.25.0-beta.0';
+export const EXPECTED_API_VERSION = Object.freeze({ major: 0, minor: 3 });
+
+export interface AtlasCompatibility {
+	/** Полностью ли совпадают версия Atlas и версия API с протестированными. */
+	tested: boolean;
+	/** Совпадает ли публичная версия API Atlas. */
+	apiMatches: boolean;
+	atlasVersion: string;
+	apiVersion: string;
+}
+
+/** Сверяет версии Atlas/API с протестированными; не бросает исключений. */
+export function checkAtlasCompatibility(api: AtlasApi): AtlasCompatibility {
+	const rawVersion = api.apiVersion && typeof api.apiVersion === 'object' ? api.apiVersion : null;
+	const major = typeof rawVersion?.major === 'number' && Number.isFinite(rawVersion.major) ? rawVersion.major : null;
+	const minor = typeof rawVersion?.minor === 'number' && Number.isFinite(rawVersion.minor) ? rawVersion.minor : null;
+	const apiMatches = major === EXPECTED_API_VERSION.major && minor === EXPECTED_API_VERSION.minor;
+	const atlasVersion = typeof api.atlasVersion === 'string' && api.atlasVersion !== '' ? api.atlasVersion : 'unknown';
+	const apiVersion = major !== null && minor !== null ? `${major}.${minor}` : 'unknown';
+	return {
+		tested: apiMatches && atlasVersion === TESTED_ATLAS_VERSION,
+		apiMatches,
+		atlasVersion,
+		apiVersion,
+	};
+}
+
 /** Публичный API Atlas VTT: `app.plugins.plugins['atlas-vtt'].api`. */
 export function getAtlasApi(app: App): AtlasApi | null {
 	try {

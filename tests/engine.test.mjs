@@ -151,3 +151,66 @@ test("гейт инициативы: без активной инициатив�
 	assert.deepEqual(moveMap(last.moves), { a: 100 });
 	assert.equal(last.options.moving, undefined);
 });
+
+test("общая транзакция истории Atlas на несколько одновременных прогонов", () => {
+	now = 0;
+	frames.clear();
+	const { api } = makeApi();
+	const history = {
+		begins: 0,
+		ends: 0,
+		beginTransaction() {
+			this.begins += 1;
+		},
+		endTransaction() {
+			this.ends += 1;
+		},
+	};
+	const engine = new RouteEngine(api, () => ({ history }), () => {}, () => null);
+
+	assert.equal(engine.start("r1", planFor(["a"]), "R1"), true);
+	assert.equal(engine.start("r2", planFor(["b"]), "R2"), true);
+	assert.equal(history.begins, 1);
+	assert.equal(history.ends, 0);
+
+	engine.stop("r1");
+	assert.equal(history.begins, 1);
+	assert.equal(history.ends, 0);
+	assert.equal(engine.isRunning("r2"), true);
+
+	engine.stop("r2");
+	assert.equal(history.ends, 1);
+	assert.equal(engine.isRunning(), false);
+
+	// Новый прогон после закрытия открывает новую транзакцию.
+	assert.equal(engine.start("r3", planFor(["c"]), "R3"), true);
+	assert.equal(history.begins, 2);
+	engine.stopAll();
+	assert.equal(history.ends, 2);
+});
+
+test("гейт stopAll закрывает общую транзакцию истории один раз", () => {
+	now = 0;
+	frames.clear();
+	const { api } = makeApi();
+	const history = {
+		begins: 0,
+		ends: 0,
+		beginTransaction() {
+			this.begins += 1;
+		},
+		endTransaction() {
+			this.ends += 1;
+		},
+	};
+	let gate = { active: true, tokenIds: new Set(["a", "b"]) };
+	const engine = new RouteEngine(api, () => ({ history }), () => {}, () => gate);
+	engine.start("r1", planFor(["a"]), "R1");
+	engine.start("r2", planFor(["b"]), "R2");
+	runFrame(100);
+	gate = { active: true, tokenIds: new Set(), stopAll: true };
+	runFrame(200);
+	assert.equal(engine.isRunning(), false);
+	assert.equal(history.begins, 1);
+	assert.equal(history.ends, 1);
+});

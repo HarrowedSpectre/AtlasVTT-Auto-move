@@ -1,6 +1,6 @@
 {
 	"name": "atlas-auto-move",
-	"version": "0.1.0",
+	"version": "0.0.1",
 	"description": "Atlas VTT plugin: move tokens along a trajectory or randomly within a selected area",
 	"main": "main.js",
 	"scripts": {

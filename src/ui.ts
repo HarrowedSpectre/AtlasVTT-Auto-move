@@ -56,7 +56,7 @@ export interface AutoMoveControllerOptions {
 	getSettings: () => AutoMoveSettings;
 	patchSettings: (patch: Partial<AutoMoveSettings>) => void;
 	readScene: (key: string) => unknown;
-	saveScene: (key: string, data: StoredScene) => void;
+	saveScene: (key: string, data: StoredScene, immediate?: boolean) => void;
 	onClosed: () => void;
 }
 
@@ -105,7 +105,7 @@ export class AutoMoveController {
 	private readonly getSettings: () => AutoMoveSettings;
 	private readonly patchSettings: (patch: Partial<AutoMoveSettings>) => void;
 	private readonly readScene: (key: string) => unknown;
-	private readonly saveScene: (key: string, data: StoredScene) => void;
+	private readonly saveScene: (key: string, data: StoredScene, immediate?: boolean) => void;
 	private readonly onClosed: () => void;
 	private readonly engine: RouteEngine;
 
@@ -352,12 +352,14 @@ export class AutoMoveController {
 			if (!route) return;
 			for (const token of this.tokens) assignToken(this.routes, route.id, token.id);
 			this.updateUi();
+			this.flushSceneSave();
 		});
 		noneRouteBtn.addEventListener('click', () => {
 			const route = this.selectedRoute();
 			if (!route) return;
 			route.tokenIds.clear();
 			this.updateUi();
+			this.flushSceneSave();
 		});
 		routeTokensActions.append(allRouteBtn, noneRouteBtn);
 		routeTokensHeader.append(routeTokensActions);
@@ -492,12 +494,14 @@ export class AutoMoveController {
 			if (!area) return;
 			for (const token of this.tokens) assignAreaToken(this.areas, area.id, token.id);
 			this.updateUi();
+			this.flushSceneSave();
 		});
 		noneAreaBtn.addEventListener('click', () => {
 			const area = this.selectedArea();
 			if (!area) return;
 			area.tokenIds.clear();
 			this.updateUi();
+			this.flushSceneSave();
 		});
 		areaTokensActions.append(allAreaBtn, noneAreaBtn);
 		areaTokensHeader.append(areaTokensActions);
@@ -587,6 +591,7 @@ export class AutoMoveController {
 		}
 		this.statusKey = '';
 		this.refreshTokens();
+		if (tokenIds && tokenIds.length > 0) this.flushSceneSave();
 	}
 
 	expand(): void {
@@ -648,11 +653,7 @@ export class AutoMoveController {
 			window.clearTimeout(this.refreshTimer);
 			this.refreshTimer = null;
 		}
-		if (this.sceneSaveTimer !== null) {
-			window.clearTimeout(this.sceneSaveTimer);
-			this.sceneSaveTimer = null;
-		}
-		this.saveSceneNow();
+		this.flushSceneSave();
 		this.stopMiniDrag?.();
 		this.engine.dispose();
 		try {
@@ -680,16 +681,21 @@ export class AutoMoveController {
 		}
 	}
 
-	private syncScene(): void {
+	private syncScene(): boolean {
 		const nextKey = this.currentSceneKey();
-		if (this.sceneInitialized && nextKey === this.sceneKey) return;
+		if (this.sceneInitialized && nextKey === this.sceneKey) return false;
 		const hadPrevious = this.sceneInitialized;
 		const previousKey = this.sceneKey;
 		this.sceneInitialized = true;
-		if (hadPrevious && previousKey !== null && this.sceneReady) this.saveSceneNow(previousKey);
-		if (this.engine.isRunning()) this.engine.stopAll();
+		// Сначала сохраняем предыдущую сцену, пока её данные ещё актуальны.
+		if (hadPrevious && previousKey !== null && this.sceneReady) this.saveSceneNow(previousKey, true);
+		// Ключ и готовность переключаем до остановки движка: события place/onChange,
+		// вызванные остановкой, не должны затеять повторную загрузку или сохранение.
 		this.sceneKey = nextKey;
+		this.sceneReady = false;
+		if (this.engine.isRunning()) this.engine.stopAll();
 		this.loadSceneFor(nextKey);
+		return true;
 	}
 
 	private loadSceneFor(key: string | null): void {
@@ -736,13 +742,23 @@ export class AutoMoveController {
 		if (this.sceneSaveTimer !== null) window.clearTimeout(this.sceneSaveTimer);
 		this.sceneSaveTimer = window.setTimeout(() => {
 			this.sceneSaveTimer = null;
-			this.saveSceneNow();
-		}, 400);
+			this.saveSceneNow(this.sceneKey, false);
+		}, 200);
 	}
 
-	private saveSceneNow(key: string | null = this.sceneKey): void {
+	/** Откладывает/сохраняет сцену; `immediate` — записать сразу, без задержки. */
+	private saveSceneNow(key: string | null = this.sceneKey, immediate = false): void {
 		if (key === null || !this.sceneReady) return;
-		this.saveScene(key, serializeScene(this.routes, this.areas));
+		this.saveScene(key, serializeScene(this.routes, this.areas), immediate);
+	}
+
+	/** Немедленно сохраняет текущую сцену (для важных изменений и закрытия). */
+	private flushSceneSave(): void {
+		if (this.sceneSaveTimer !== null) {
+			window.clearTimeout(this.sceneSaveTimer);
+			this.sceneSaveTimer = null;
+		}
+		this.saveSceneNow(undefined, true);
 	}
 
 	private onMiniPointerDown = (event: PointerEvent): void => {
@@ -907,6 +923,7 @@ export class AutoMoveController {
 		}
 		this.statusKey = '';
 		this.updateUi();
+		this.flushSceneSave();
 	}
 
 	private addNewArea(tokenIds?: readonly string[]): void {
@@ -935,11 +952,14 @@ export class AutoMoveController {
 		this.endRectDrag();
 		this.statusKey = '';
 		this.updateUi();
+		this.flushSceneSave();
 	}
 
 	private onEngineChange(): void {
 		if (this.disposed) return;
 		this.updateUi();
+		// Старт/остановка/завершение прогона — важное изменение, сохраняем сразу.
+		this.flushSceneSave();
 	}
 
 	// ---- Пошаговый режим Atlas (инициатива) ----
@@ -995,11 +1015,22 @@ export class AutoMoveController {
 	}
 
 	private onTokensChanged(): void {
-		if (this.disposed || this.engine.isRunning()) return;
+		if (this.disposed) return;
+		// Смена сцены обрабатывается всегда, в том числе во время движения.
+		if (this.syncScene()) {
+			if (this.refreshTimer !== null) {
+				window.clearTimeout(this.refreshTimer);
+				this.refreshTimer = null;
+			}
+			this.refreshTokens();
+			return;
+		}
+		if (this.engine.isRunning()) return;
 		if (this.refreshTimer !== null) return;
 		this.refreshTimer = window.setTimeout(() => {
 			this.refreshTimer = null;
-			if (!this.disposed && !this.engine.isRunning()) this.refreshTokens();
+			if (this.disposed || this.engine.isRunning()) return;
+			this.refreshTokens();
 		}, 250);
 	}
 
@@ -1697,6 +1728,30 @@ export class AutoMoveController {
 		const selectedArea = this.selectedArea();
 		const pathRows: HTMLElement[] = [];
 		const areaRows: HTMLElement[] = [];
+		const onMapIds = new Set(this.tokens.map((token) => token.id));
+		const appendMissing = (
+			rows: HTMLElement[],
+			tokenIds: ReadonlySet<string>,
+			unbind: (tokenId: string) => void,
+		): void => {
+			for (const tokenId of tokenIds) {
+				if (onMapIds.has(tokenId)) continue;
+				const row = make('div', 'aam-token aam-token-missing');
+				row.append(make('span', 'aam-token-name', tokenId));
+				row.append(make('span', 'aam-token-other', t('tokens.missingOnMap')));
+				const remove = make('button', 'aam-icon-btn aam-route-del', '×');
+				remove.type = 'button';
+				remove.title = t('tokens.removeMissing');
+				remove.addEventListener('click', () => {
+					unbind(tokenId);
+					this.updateUi();
+					this.flushSceneSave();
+				});
+				row.append(remove);
+				rows.push(row);
+			}
+		};
+
 		if (this.tokens.length === 0) {
 			pathRows.push(make('div', 'aam-empty', t('routes.noTokensOnMap')));
 			areaRows.push(make('div', 'aam-empty', t('areas.noTokensOnMap')));
@@ -1715,6 +1770,7 @@ export class AutoMoveController {
 						if (box.checked) assignToken(this.routes, current.id, token.id);
 						else unassignToken(this.routes, current.id, token.id);
 						this.updateUi();
+						this.flushSceneSave();
 					});
 					row.append(box, make('span', 'aam-token-name', token.name || token.id));
 					const other = routeOfToken(this.routes, token.id);
@@ -1736,6 +1792,7 @@ export class AutoMoveController {
 						if (box.checked) assignAreaToken(this.areas, current.id, token.id);
 						else unassignAreaToken(this.areas, current.id, token.id);
 						this.updateUi();
+						this.flushSceneSave();
 					});
 					row.append(box, make('span', 'aam-token-name', token.name || token.id));
 					const other = areaOfToken(this.areas, token.id);
@@ -1743,6 +1800,18 @@ export class AutoMoveController {
 					areaRows.push(row);
 				}
 			}
+		}
+		if (selected) {
+			appendMissing(pathRows, selected.tokenIds, (tokenId) => {
+				const current = this.selectedRoute();
+				if (current) unassignToken(this.routes, current.id, tokenId);
+			});
+		}
+		if (selectedArea) {
+			appendMissing(areaRows, selectedArea.tokenIds, (tokenId) => {
+				const current = this.selectedArea();
+				if (current) unassignAreaToken(this.areas, current.id, tokenId);
+			});
 		}
 		this.tokenListEl.replaceChildren(...pathRows);
 		this.areaTokenListEl.replaceChildren(...areaRows);

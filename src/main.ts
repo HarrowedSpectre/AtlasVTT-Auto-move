@@ -1,6 +1,13 @@
 import { App, Notice, Plugin, PluginSettingTab, Setting, getLanguage } from 'obsidian';
 import type { AtlasApi, AtlasOverlayHost } from './atlas';
-import { atlasViewMapPath, getActiveAtlasView, getAtlasApi } from './atlas';
+import {
+	EXPECTED_API_VERSION,
+	TESTED_ATLAS_VERSION,
+	atlasViewMapPath,
+	checkAtlasCompatibility,
+	getActiveAtlasView,
+	getAtlasApi,
+} from './atlas';
 import { resolveLanguage, setLanguage, t } from './i18n';
 import type { StoredScene } from './scenes';
 import type { AutoMoveMode, AutoMoveSettings, MiniPosition } from './ui';
@@ -44,6 +51,8 @@ export default class AtlasAutoMovePlugin extends Plugin {
 	private registeredApi: AtlasApi | null = null;
 	private autoOpenPending = false;
 	private lastAutoOpenAttempt = 0;
+	private lastCompatibilityKey = '';
+	private saveQueue: Promise<void> = Promise.resolve();
 	private ribbonEl: HTMLElement | null = null;
 	private commandRegistered = false;
 
@@ -92,7 +101,19 @@ export default class AtlasAutoMovePlugin extends Plugin {
 	}
 
 	async saveSettings(): Promise<void> {
-		await this.saveData({ ...this.settings, scenes: this.scenes });
+		return this.enqueueSave();
+	}
+
+	/** Последовательная запись data.json, чтобы быстрые сохранения не перезаписывали друг друга. */
+	private enqueueSave(): Promise<void> {
+		const snapshot = JSON.parse(JSON.stringify({ ...this.settings, scenes: this.scenes }));
+		const next = this.saveQueue
+			.then(() => this.saveData(snapshot))
+			.catch((error) => {
+				console.error('[atlas-auto-move] Failed to save data:', error);
+			});
+		this.saveQueue = next;
+		return next;
 	}
 
 	/** Применяет выбранный язык (или язык Obsidian в режиме «Авто») ко всем элементам плагина. */
@@ -131,14 +152,21 @@ export default class AtlasAutoMovePlugin extends Plugin {
 		this.commandRegistered = true;
 	}
 
-	/** Сохраняет состояние сцены в память и откладывает запись data.json. */
-	private saveSceneData(key: string, data: StoredScene): void {
+	/** Сохраняет состояние сцены в память; `immediate` — записать data.json без задержки. */
+	private saveSceneData(key: string, data: StoredScene, immediate = false): void {
 		this.scenes[key] = data;
-		if (this.sceneSaveTimer !== null) window.clearTimeout(this.sceneSaveTimer);
+		if (this.sceneSaveTimer !== null) {
+			window.clearTimeout(this.sceneSaveTimer);
+			this.sceneSaveTimer = null;
+		}
+		if (immediate) {
+			void this.saveSettings();
+			return;
+		}
 		this.sceneSaveTimer = window.setTimeout(() => {
 			this.sceneSaveTimer = null;
 			void this.saveSettings();
-		}, 400);
+		}, 200);
 	}
 
 	/** Возвращает свёрнутую плашку на стандартное место (справа сверху). */
@@ -154,9 +182,33 @@ export default class AtlasAutoMovePlugin extends Plugin {
 		if (api !== this.registeredApi) {
 			this.unregisterMenus();
 			this.registeredApi = api;
+			this.lastCompatibilityKey = '';
 			if (api) this.registerMenus(api);
 		}
+		if (api) this.ensureCompatibilityNotice(api);
 		this.ensureAutoOpen(api);
+	}
+
+	/** Показывает одно понятное уведомление, если Atlas/API новее или отличается от протестированных. */
+	private ensureCompatibilityNotice(api: AtlasApi): void {
+		const compat = checkAtlasCompatibility(api);
+		const key = `${compat.atlasVersion}|${compat.apiVersion}|${compat.apiMatches ? 1 : 0}`;
+		if (key === this.lastCompatibilityKey) return;
+		this.lastCompatibilityKey = key;
+		if (compat.tested) return;
+		console.warn('[atlas-auto-move] Atlas VTT compatibility:', compat);
+		if (compat.apiMatches) {
+			new Notice(t('notice.atlasVersionUntested', {
+				expected: TESTED_ATLAS_VERSION,
+				atlasVersion: compat.atlasVersion,
+			}), 10000);
+		} else {
+			new Notice(t('notice.atlasApiMismatch', {
+				apiVersion: compat.apiVersion,
+				expectedApi: `${EXPECTED_API_VERSION.major}.${EXPECTED_API_VERSION.minor}`,
+				atlasVersion: compat.atlasVersion,
+			}), 12000);
+		}
 	}
 
 	private registerMenus(api: AtlasApi): void {
@@ -269,7 +321,7 @@ export default class AtlasAutoMovePlugin extends Plugin {
 					void this.saveSettings();
 				},
 				readScene: (key) => this.scenes[key],
-				saveScene: (key, data) => this.saveSceneData(key, data),
+				saveScene: (key, data, immediate) => this.saveSceneData(key, data, immediate),
 				onClosed: () => {
 					this.controllers.delete(hostEl);
 				},

@@ -9,6 +9,8 @@ export const RU = {
 	'menu.area': 'Авто-движение: случайно в области…',
 	'notice.atlasNotFound': 'Atlas VTT не найден или ещё не загружен',
 	'notice.overlayFailed': 'Не удалось открыть вкладку карты Atlas VTT',
+	'notice.atlasVersionUntested': 'Плагин протестирован с Atlas VTT {expected}. Обнаружена версия {atlasVersion} — возможны несовместимости.',
+	'notice.atlasApiMismatch': 'Версия API Atlas VTT {apiVersion} (Atlas {atlasVersion}) отличается от протестированной {expectedApi}. Плагин может работать нестабильно.',
 
 	'panel.collapseTitle': 'Свернуть панель (маршруты продолжат работать)',
 	'panel.draw': '✏ Рисовать на карте',
@@ -34,6 +36,9 @@ export const RU = {
 	'common.clear': 'Очистить',
 	'common.start': '▶ Запустить',
 	'common.stop': '■ Остановить',
+
+	'tokens.missingOnMap': 'нет на карте',
+	'tokens.removeMissing': 'Снять привязку',
 
 	'units.cellsPerSec': 'кл/с',
 	'units.seconds': 'сек',
@@ -162,6 +167,8 @@ const EN: Record<MessageKey, string> = {
 	'menu.area': 'Auto-move: random in area…',
 	'notice.atlasNotFound': 'Atlas VTT not found or not loaded yet',
 	'notice.overlayFailed': 'Could not open the Atlas VTT map tab',
+	'notice.atlasVersionUntested': 'The plugin was tested with Atlas VTT {expected}. Detected version {atlasVersion} — incompatibilities are possible.',
+	'notice.atlasApiMismatch': 'Atlas VTT API version {apiVersion} (Atlas {atlasVersion}) differs from the tested {expectedApi}. The plugin may be unstable.',
 
 	'panel.collapseTitle': 'Collapse panel (routes keep running)',
 	'panel.draw': '✏ Draw on map',
@@ -187,6 +194,9 @@ const EN: Record<MessageKey, string> = {
 	'common.clear': 'Clear',
 	'common.start': '▶ Start',
 	'common.stop': '■ Stop',
+
+	'tokens.missingOnMap': 'not on map',
+	'tokens.removeMissing': 'Unbind token',
 
 	'units.cellsPerSec': 'cells/s',
 	'units.seconds': 's',

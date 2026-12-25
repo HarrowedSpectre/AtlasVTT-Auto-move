@@ -25,8 +25,6 @@ interface ActiveRunBase {
 	readonly positions: Map<string, Point>;
 	moves: AtlasTokenMove[];
 	progress: number;
-	readonly history: AtlasHistoryLike | null;
-	historyOpen: boolean;
 }
 
 interface PlanRun extends ActiveRunBase {
@@ -108,6 +106,10 @@ export class RouteEngine {
 	private readonly getGate: (() => TurnGate | null) | null;
 	private readonly runs = new Map<string, ActiveRun>();
 	private rafId: number | null = null;
+	/** Общая транзакция истории Atlas на все одновременные прогоны. */
+	private history: AtlasHistoryLike | null = null;
+	private historyOpen = false;
+	private historyRefs = 0;
 
 	constructor(
 		api: AtlasApi,
@@ -139,7 +141,6 @@ export class RouteEngine {
 
 	start(id: string, plan: MotionPlan, label: string): boolean {
 		if (this.runs.has(id) || plan.tokens.length === 0) return false;
-		const { history, historyOpen } = this.openHistory();
 		const run: PlanRun = {
 			kind: 'plan',
 			id,
@@ -151,13 +152,12 @@ export class RouteEngine {
 			positions: new Map(),
 			moves: [],
 			progress: 0,
-			history,
-			historyOpen,
 		};
 		for (const token of plan.tokens) {
 			const start = timelinePosition(token.timeline, 0).point;
 			run.positions.set(token.id, { x: start.x, y: start.y });
 		}
+		this.beginRunHistory();
 		this.runs.set(id, run);
 		this.ensureTick();
 		this.notify();
@@ -167,7 +167,6 @@ export class RouteEngine {
 	/** Запускает случайное блуждание по области (одно перемещение или бесконечный цикл). */
 	startWander(id: string, config: WanderConfig, label: string): boolean {
 		if (this.runs.has(id) || config.tokens.length === 0) return false;
-		const { history, historyOpen } = this.openHistory();
 		const states: WanderTokenState[] = [];
 		for (const token of config.tokens) {
 			const avoid = this.wanderAvoid(config.runIds, states, [token.from]);
@@ -208,10 +207,9 @@ export class RouteEngine {
 			positions: new Map(),
 			moves: [],
 			progress: 0,
-			history,
-			historyOpen,
 		};
 		for (const state of states) run.positions.set(state.id, { x: state.pos.x, y: state.pos.y });
+		this.beginRunHistory();
 		this.runs.set(id, run);
 		this.ensureTick();
 		this.notify();
@@ -223,6 +221,7 @@ export class RouteEngine {
 		if (!run) return;
 		this.runs.delete(id);
 		this.commit(run);
+		this.endRunHistory();
 		if (this.runs.size === 0) this.cancelTick();
 		this.notify();
 	}
@@ -232,7 +231,10 @@ export class RouteEngine {
 		if (runs.length === 0) return;
 		this.runs.clear();
 		this.cancelTick();
-		for (const run of runs) this.commit(run);
+		for (const run of runs) {
+			this.commit(run);
+			this.endRunHistory();
+		}
 		this.notify();
 	}
 
@@ -240,24 +242,48 @@ export class RouteEngine {
 		const runs = [...this.runs.values()];
 		this.runs.clear();
 		this.cancelTick();
-		for (const run of runs) this.commit(run);
+		for (const run of runs) {
+			this.commit(run);
+			this.endRunHistory();
+		}
 	}
 
-	private openHistory(): { history: AtlasHistoryLike | null; historyOpen: boolean } {
-		const history = this.getContext()?.history ?? null;
-		let historyOpen = false;
-		if (history?.beginTransaction) {
-			try {
-				history.beginTransaction();
-				historyOpen = true;
-			} catch (error) {
-				console.warn('[atlas-auto-move] Не удалось открыть транзакцию истории Atlas:', error);
+	/** Открывает общую транзакцию истории Atlas при первом активном прогоне. */
+	private beginRunHistory(): void {
+		if (this.historyRefs === 0) {
+			const history = this.getContext()?.history ?? null;
+			this.history = history;
+			this.historyOpen = false;
+			if (history?.beginTransaction) {
+				try {
+					history.beginTransaction();
+					this.historyOpen = true;
+				} catch (error) {
+					console.warn('[atlas-auto-move] Не удалось открыть транзакцию истории Atlas:', error);
+				}
 			}
 		}
-		return { history, historyOpen };
+		this.historyRefs += 1;
 	}
 
-	/** Фиксирует текущие позиции (без `moving`) и закрывает транзакцию истории. */
+	/** Закрывает общую транзакцию, когда завершился последний прогон. */
+	private endRunHistory(): void {
+		if (this.historyRefs <= 0) return;
+		this.historyRefs -= 1;
+		if (this.historyRefs > 0) return;
+		const history = this.history;
+		const open = this.historyOpen;
+		this.history = null;
+		this.historyOpen = false;
+		if (!open) return;
+		try {
+			history?.endTransaction?.();
+		} catch (error) {
+			console.error('[atlas-auto-move] Ошибка закрытия транзакции истории Atlas:', error);
+		}
+	}
+
+	/** Фиксирует текущие позиции прогона (без `moving`). */
 	private commit(run: ActiveRun): void {
 		const moves: AtlasTokenMove[] = [];
 		for (const [id, pos] of run.positions) moves.push({ id, x: pos.x, y: pos.y });
@@ -265,17 +291,6 @@ export class RouteEngine {
 			if (moves.length > 0) this.api.tokens.place(moves);
 		} catch (error) {
 			console.error('[atlas-auto-move] Не удалось зафиксировать позиции:', error);
-		}
-		this.closeHistory(run);
-	}
-
-	private closeHistory(run: ActiveRun): void {
-		if (!run.historyOpen) return;
-		run.historyOpen = false;
-		try {
-			run.history?.endTransaction?.();
-		} catch (error) {
-			console.error('[atlas-auto-move] Ошибка закрытия транзакции истории Atlas:', error);
 		}
 	}
 
@@ -298,7 +313,10 @@ export class RouteEngine {
 			const stopped = [...this.runs.values()];
 			this.runs.clear();
 			this.cancelTick();
-			for (const run of stopped) this.commit(run);
+			for (const run of stopped) {
+				this.commit(run);
+				this.endRunHistory();
+			}
 			if (stopped.length > 0) this.notify();
 			return;
 		}
@@ -370,7 +388,7 @@ export class RouteEngine {
 		let changed = false;
 		for (const run of finished) {
 			this.runs.delete(run.id);
-			this.closeHistory(run);
+			this.endRunHistory();
 			changed = true;
 		}
 		for (const run of failed) {
@@ -380,7 +398,7 @@ export class RouteEngine {
 			} catch {
 				/* ignore */
 			}
-			this.closeHistory(run);
+			this.endRunHistory();
 			changed = true;
 		}
 		if (changed) this.notify();

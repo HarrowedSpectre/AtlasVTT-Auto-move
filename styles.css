@@ -531,3 +531,12 @@
 	font-size: 11px;
 	overflow-wrap: anywhere;
 }
+
+.aam-token-missing {
+	cursor: default;
+	opacity: 0.85;
+}
+
+.aam-token-missing .aam-token-other {
+	color: var(--text-warning);
+}
