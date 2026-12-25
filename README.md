@@ -33,8 +33,12 @@ Obsidian plugin that adds automatic token movement along routes and within selec
 - Obsidian 1.8.7 или новее (только настольные системы).
 - Atlas VTT 0.25.0-beta.0 и выше.
 
-### Установка
+### Установка через BRAT
+1. Установите BRAT из плагинов сообщества Obsidian.
+2. BRAT → Add beta plugin → вставьте https://github.com/HarrowedSpectre/atlas-auto-move.
+3. Включите LSS → «Авто-движение токенов (Atlas VTT)» в Настройки → Сторонние плагины.
 
+#### Ручная установка
 1. Скачайте `main.js`, `manifest.json` и `styles.css` из релиза.
 2. Поместите файлы в папку `<хранилище>/.obsidian/plugins/atlas-auto-move/`.
 3. Включите плагин «Авто-движение токенов (Atlas VTT)» в настройках Obsidian → Сторонние плагины.
@@ -77,7 +81,12 @@ Obsidian plugin that adds automatic token movement along routes and within selec
 - Atlas VTT 0.25.0-beta.0 or newer.
 
 ### Installation
+Install: 
+1. install BRAT from Obsidian's community plugins.
+2. BRAT → Add beta plugin → Paste https://github.com/HarrowedSpectre/atlas-auto-move
+3. Enable «Авто-движение токенов (Atlas VTT)» in Settings → Community plugins.
 
+#### Manual installation
 1. Download `main.js`, `manifest.json` and `styles.css` from the release.
 2. Put the files into `<vault>/.obsidian/plugins/atlas-auto-move/`.
 3. Enable "Авто-движение токенов (Atlas VTT)" in Obsidian Settings → Community plugins.
