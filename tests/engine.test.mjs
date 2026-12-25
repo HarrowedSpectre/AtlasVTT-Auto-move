@@ -1,0 +1,153 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildSync } from "esbuild";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const bundle = buildSync({
+	entryPoints: [path.join(root, "src/engine.ts")],
+	bundle: true,
+	format: "esm",
+	platform: "node",
+	write: false,
+});
+
+// Управляем временем и кадрами вручную.
+let now = 0;
+let nextFrameId = 1;
+const frames = new Map();
+Object.defineProperty(globalThis, "performance", {
+	configurable: true,
+	value: { now: () => now },
+});
+globalThis.window = {
+	requestAnimationFrame(callback) {
+		const id = nextFrameId++;
+		frames.set(id, callback);
+		return id;
+	},
+	cancelAnimationFrame(id) {
+		frames.delete(id);
+	},
+};
+
+function runFrame(at) {
+	now = at;
+	const callbacks = [...frames.values()];
+	frames.clear();
+	for (const callback of callbacks) callback(now);
+}
+
+const { RouteEngine } = await import(
+	"data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64")
+);
+
+function makeApi() {
+	const placed = [];
+	const api = {
+		apiVersion: { major: 0, minor: 25 },
+		atlasVersion: "0.25.0-beta.0",
+		tokens: {
+			list: () => [],
+			cellSize: () => 70,
+			onChange: () => () => {},
+			place: (moves, options) => placed.push({ moves, options: options ?? {} }),
+		},
+		views: { overlayHost: async () => null },
+	};
+	return { api, placed };
+}
+
+function planFor(tokens) {
+	return {
+		looping: false,
+		tokens: tokens.map((id) => ({
+			id,
+			timeline: {
+				lead: [{ from: { x: 0, y: 0 }, to: { x: 100, y: 0 }, duration: 1, move: true }],
+				cycle: [],
+				leadDuration: 1,
+				cycleDuration: 0,
+				looping: false,
+				duration: 1,
+			},
+		})),
+	};
+}
+
+function moveMap(moves) {
+	return Object.fromEntries(moves.map((move) => [move.id, move.x]));
+}
+
+test("гейт инициативы: токен ждёт своего хода и продолжает в свой ход", () => {
+	now = 0;
+	frames.clear();
+	const { api, placed } = makeApi();
+	let gate = { active: true, tokenIds: new Set(["a"]) };
+	const engine = new RouteEngine(api, () => null, () => {}, () => gate);
+	assert.equal(engine.start("r", planFor(["a", "b"]), "Маршрут"), true);
+
+	// 0..500 мс: ход a — двигается только он; b стоит на старте
+	runFrame(500);
+	let last = placed[placed.length - 1];
+	assert.deepEqual(moveMap(last.moves), { a: 50 });
+	assert.equal(last.options.moving, true);
+
+	// 500..1000 мс: ход b — a замирает на 50, b идёт до 50
+	gate = { active: true, tokenIds: new Set(["b"]) };
+	runFrame(1000);
+	last = placed[placed.length - 1];
+	assert.deepEqual(moveMap(last.moves), { b: 50 });
+	assert.equal(last.options.moving, true);
+
+	// 1000..1250 мс: ход всё ещё у b — он уходит на 75, a по-прежнему на паузе
+	runFrame(1250);
+	last = placed[placed.length - 1];
+	assert.deepEqual(moveMap(last.moves), { b: 75 });
+
+	// Инициатива закончилась: оба продолжают с накопленных позиций
+	gate = null;
+	runFrame(1500);
+	last = placed[placed.length - 1];
+	assert.deepEqual(moveMap(last.moves), { a: 75, b: 100 });
+	assert.equal(last.options.moving, true);
+
+	// Финальный кадр: фиксируем все позиции без moving
+	runFrame(1750);
+	assert.equal(engine.isRunning("r"), false);
+	last = placed[placed.length - 1];
+	assert.deepEqual(moveMap(last.moves), { a: 100, b: 100 });
+	assert.equal(last.options.moving, undefined);
+});
+
+test("гейт инициативы: вариант «Остановить всё» останавливает прогоны", () => {
+	now = 0;
+	frames.clear();
+	const { api, placed } = makeApi();
+	let gate = { active: true, tokenIds: new Set(["a"]) };
+	const engine = new RouteEngine(api, () => null, () => {}, () => gate);
+	engine.start("r", planFor(["a"]), "Маршрут");
+	runFrame(400);
+	gate = { active: true, tokenIds: new Set(), stopAll: true };
+	runFrame(500);
+	assert.equal(engine.isRunning(), false);
+	const last = placed[placed.length - 1];
+	assert.deepEqual(moveMap(last.moves), { a: 40 });
+	assert.equal(last.options.moving, undefined);
+});
+
+test("гейт инициативы: без активной инициативы движение идёт как обычно", () => {
+	now = 0;
+	frames.clear();
+	const { api, placed } = makeApi();
+	const engine = new RouteEngine(api, () => null, () => {}, () => null);
+	engine.start("r", planFor(["a"]), "Маршрут");
+	runFrame(500);
+	assert.deepEqual(moveMap(placed[placed.length - 1].moves), { a: 50 });
+	runFrame(1000);
+	assert.equal(engine.isRunning("r"), false);
+	const last = placed[placed.length - 1];
+	assert.deepEqual(moveMap(last.moves), { a: 100 });
+	assert.equal(last.options.moving, undefined);
+});

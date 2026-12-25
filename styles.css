@@ -1,0 +1,533 @@
+/* Тестовый плагин «Авто-движение токенов» для Atlas VTT 0.25.0-beta.0 */
+
+.atlas-vtt-plugin.atlas-plugin-overlay > .aam-root,
+.aam-root {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	overflow: hidden;
+	font-family: var(--font-interface);
+	font-size: 12px;
+	line-height: 1.35;
+	color: var(--text-normal);
+}
+
+.aam-root [hidden] {
+	display: none !important;
+}
+
+.aam-svg {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+	overflow: visible;
+}
+
+.aam-root.aam-collapsed .aam-panel,
+.aam-root.aam-collapsed .aam-svg {
+	display: none !important;
+}
+
+.aam-route-line {
+	fill: none;
+	stroke-linejoin: round;
+	stroke-linecap: round;
+}
+
+.aam-route-vertex {
+	stroke: #ffffff;
+	stroke-width: 1;
+}
+
+.aam-mini {
+	display: none;
+	position: absolute;
+	top: 12px;
+	right: 12px;
+	pointer-events: auto;
+	padding: 6px 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 999px;
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-size: 12px;
+	font-weight: 600;
+	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+}
+
+.aam-mini.is-dragging {
+	cursor: grabbing;
+}
+
+.aam-root.aam-collapsed .aam-mini {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.aam-preview-line {
+	fill: none;
+	stroke: #60a5fa;
+	stroke-width: 1.5;
+	stroke-dasharray: 5 5;
+	pointer-events: none;
+}
+
+.aam-loop-line {
+	stroke: #22c55e;
+	stroke-width: 2;
+	stroke-dasharray: 8 5;
+	stroke-linecap: round;
+	pointer-events: none;
+}
+
+.aam-waypoint {
+	fill: rgba(59, 130, 246, 0.92);
+	stroke: #ffffff;
+	stroke-width: 1.5;
+}
+
+.aam-waypoint-text {
+	fill: #ffffff;
+	font-size: 11px;
+	font-weight: 600;
+	pointer-events: none;
+	user-select: none;
+}
+
+.aam-waypoint-wait {
+	fill: #ffffff;
+	font-size: 10px;
+	font-weight: 600;
+	paint-order: stroke;
+	stroke: rgba(0, 0, 0, 0.65);
+	stroke-width: 2px;
+	pointer-events: none;
+	user-select: none;
+}
+
+.aam-area-polygon {
+	fill: rgba(59, 130, 246, 0.18);
+	stroke: #3b82f6;
+	stroke-width: 2;
+	stroke-dasharray: 6 4;
+}
+
+.aam-area-draft {
+	fill: none;
+	stroke: #3b82f6;
+	stroke-width: 2;
+	stroke-dasharray: 6 4;
+}
+
+.aam-area-vertex {
+	fill: #f59e0b;
+	stroke: #ffffff;
+	stroke-width: 1;
+}
+
+.aam-panel {
+	position: absolute;
+	top: 12px;
+	right: 12px;
+	width: 312px;
+	max-height: calc(100% - 24px);
+	overflow: auto;
+	pointer-events: auto;
+	padding: 10px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 10px;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+
+.aam-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.aam-title {
+	font-size: 13px;
+	font-weight: 700;
+}
+
+.aam-icon-btn {
+	flex: 0 0 auto;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-secondary);
+	color: var(--text-normal);
+	font-size: 16px;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.aam-tabs {
+	display: flex;
+	gap: 4px;
+	padding: 3px;
+	border-radius: 8px;
+	background: var(--background-secondary);
+}
+
+.aam-tab {
+	flex: 1 1 50%;
+	padding: 5px 8px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--text-muted);
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.aam-tab.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-weight: 600;
+}
+
+.aam-draw-toggle {
+	width: 100%;
+	text-align: center;
+}
+
+.aam-draw-toggle.is-active {
+	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-weight: 600;
+}
+
+.aam-section {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.aam-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.aam-row-between {
+	justify-content: space-between;
+}
+
+.aam-label {
+	color: var(--text-muted);
+	font-size: 11px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.aam-link {
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--text-accent);
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.aam-link:hover {
+	text-decoration: underline;
+}
+
+.aam-tokens {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-height: 140px;
+	overflow: auto;
+	padding: 4px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-secondary);
+}
+
+.aam-token {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 4px;
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+.aam-token:hover {
+	background: var(--background-modifier-hover);
+}
+
+.aam-token-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.aam-token-other {
+	margin-left: auto;
+	color: var(--text-muted);
+	font-size: 10px;
+	white-space: nowrap;
+}
+
+.aam-routes {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.aam-route {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 5px 6px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-secondary);
+	cursor: pointer;
+}
+
+.aam-route:hover {
+	background: var(--background-modifier-hover);
+}
+
+.aam-route.is-selected {
+	border-color: var(--interactive-accent);
+	background: var(--background-modifier-hover);
+}
+
+.aam-route-dot {
+	flex: 0 0 auto;
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+}
+
+.aam-route-main {
+	flex: 1 1 auto;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+}
+
+.aam-route-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+}
+
+.aam-route-name {
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.aam-route-status {
+	color: var(--text-accent);
+	font-size: 11px;
+	white-space: nowrap;
+}
+
+.aam-route-info {
+	color: var(--text-muted);
+	font-size: 11px;
+}
+
+.aam-route-del {
+	width: 20px;
+	height: 20px;
+	font-size: 14px;
+}
+
+.aam-route-editor {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.aam-move-row .aam-input {
+	width: 64px;
+}
+
+.aam-area-options {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.aam-wait-row {
+	gap: 6px;
+	padding-left: 18px;
+}
+
+.aam-wait-row .aam-input {
+	width: 56px;
+}
+
+.aam-points {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	max-height: 130px;
+	overflow: auto;
+	padding: 4px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-secondary);
+}
+
+.aam-point-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.aam-point-num {
+	flex: 0 0 auto;
+	width: 26px;
+	color: var(--text-muted);
+	font-size: 11px;
+}
+
+.aam-point-row .aam-input {
+	width: 56px;
+}
+
+.aam-empty {
+	padding: 4px;
+	color: var(--text-muted);
+}
+
+.aam-settings {
+	flex-wrap: wrap;
+	gap: 10px;
+}
+
+.aam-initiative {
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.aam-initiative .aam-label {
+	font-size: 11px;
+}
+
+.aam-initiative .aam-select {
+	max-width: 100%;
+}
+
+.aam-field {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--text-muted);
+	font-size: 11px;
+}
+
+.aam-input {
+	width: 58px;
+	padding: 3px 6px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 5px;
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-size: 12px;
+}
+
+.aam-select {
+	padding: 3px 6px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 5px;
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-size: 12px;
+}
+
+.aam-check {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	color: var(--text-muted);
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.aam-hint {
+	color: var(--text-muted);
+	font-size: 11px;
+}
+
+.aam-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.aam-btn {
+	padding: 5px 9px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-secondary);
+	color: var(--text-normal);
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.aam-btn:hover:not(:disabled) {
+	background: var(--background-modifier-hover);
+}
+
+.aam-btn:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+
+.aam-btn-primary {
+	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-weight: 600;
+}
+
+.aam-btn-primary:hover:not(:disabled) {
+	background: var(--interactive-accent-hover);
+}
+
+.aam-btn-danger {
+	background: var(--background-modifier-error);
+	border-color: var(--background-modifier-error);
+	color: var(--text-on-accent);
+}
+
+.aam-footer {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 24px;
+}
+
+.aam-status {
+	color: var(--text-muted);
+	font-size: 11px;
+	overflow-wrap: anywhere;
+}

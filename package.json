@@ -1,0 +1,26 @@
+{
+	"name": "atlas-auto-move",
+	"version": "0.1.0",
+	"description": "Atlas VTT plugin: move tokens along a trajectory or randomly within a selected area",
+	"main": "main.js",
+	"scripts": {
+		"build": "node esbuild.config.mjs",
+		"typecheck": "tsc --noEmit",
+		"test": "node --test tests/*.test.mjs"
+	},
+	"keywords": [
+		"obsidian",
+		"atlas",
+		"vtt",
+		"tokens",
+		"movement"
+	],
+	"license": "MIT",
+	"devDependencies": {
+		"@types/node": "^22.0.0",
+		"builtin-modules": "^3.3.0",
+		"esbuild": "^0.21.5",
+		"obsidian": "latest",
+		"typescript": "^5.5.0"
+	}
+}

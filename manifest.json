@@ -1,0 +1,9 @@
+{
+	"id": "atlas-auto-move",
+	"name": "Авто-движение токенов (Atlas VTT)",
+	"version": "0.1.0",
+	"minAppVersion": "1.8.7",
+	"description": "Тестовый плагин для Atlas VTT 0.25.0-beta.0: движение токенов по заданной траектории и случайное перемещение в выбранной области.",
+	"author": "HarrowedSpectre",
+	"isDesktopOnly": true
+}
