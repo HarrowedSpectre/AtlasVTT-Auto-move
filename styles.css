@@ -92,6 +92,75 @@
 	stroke-width: 1.5;
 }
 
+/* Форма обратной связи */
+.aam-feedback-modal {
+	min-width: min(560px, 90vw);
+}
+
+.aam-feedback-intro {
+	margin: 0 0 12px;
+	color: var(--text-muted);
+}
+
+.aam-feedback-modal .aam-feedback-field {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 4px;
+}
+
+.aam-feedback-modal .aam-feedback-field .setting-item-control {
+	width: 100%;
+	justify-content: flex-start;
+}
+
+.aam-feedback-input {
+	width: 100%;
+	box-sizing: border-box;
+}
+
+.aam-feedback-modal textarea.aam-feedback-input {
+	min-height: 90px;
+	resize: vertical;
+	font-family: var(--font-interface);
+}
+
+.aam-feedback-environment {
+	margin: 8px 0 12px;
+}
+
+.aam-feedback-environment pre {
+	margin: 6px 0 0;
+	padding: 8px;
+	border-radius: 6px;
+	background: var(--background-secondary);
+	font-size: 12px;
+	white-space: pre-wrap;
+}
+
+.aam-feedback-transport {
+	margin: 8px 0 0;
+	color: var(--text-muted);
+	font-size: 12px;
+}
+
+.aam-feedback-status {
+	margin: 8px 0 0;
+	color: var(--text-error);
+	font-size: 12px;
+	white-space: pre-wrap;
+}
+
+.aam-feedback-status:empty {
+	display: none;
+}
+
+.aam-feedback-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 12px;
+}
+
 .aam-waypoint-text {
 	fill: #ffffff;
 	font-size: 11px;

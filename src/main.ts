@@ -8,6 +8,7 @@ import {
 	getActiveAtlasView,
 	getAtlasApi,
 } from './atlas';
+import { FeedbackModal } from './feedbackModal';
 import { resolveLanguage, setLanguage, t } from './i18n';
 import type { StoredScene } from './scenes';
 import type { AutoMoveMode, AutoMoveSettings, MiniPosition } from './ui';
@@ -435,5 +436,15 @@ class AutoMoveSettingTab extends PluginSettingTab {
 			.addButton((button) => button
 				.setButtonText(t('settings.mini.reset'))
 				.onClick(() => this.plugin.resetMiniPosition()));
+		new Setting(containerEl)
+			.setName(t('feedback.heading'))
+			.setHeading();
+		new Setting(containerEl)
+			.setName(t('feedback.setting.name'))
+			.setDesc(t('feedback.setting.desc'))
+			.addButton((button) => button
+				.setButtonText(t('feedback.button'))
+				.setCta()
+				.onClick(() => new FeedbackModal(this.app, this.plugin.manifest).open()));
 	}
 }
