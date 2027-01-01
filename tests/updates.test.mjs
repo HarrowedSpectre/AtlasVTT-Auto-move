@@ -62,6 +62,8 @@ test("CHANGELOG.md плагина содержит актуальные верс
 	assert.equal(notes[0].version, "0.1.6");
 	assert.ok(notes.some((note) => note.version === "0.1.2"));
 	assert.ok(notes[0].markdown.includes("Подсветка токена"));
+	assert.ok(notes[0].markdown.includes("**English:**"));
+	assert.ok(notes[0].markdown.includes("Highlights the token on the map"));
 	assert.ok(notes.some((note) => note.version === "0.1.5" && note.markdown.includes("Atlas Update Hub")));
 	assert.ok(notes.some((note) => note.version === "0.1.4" && note.markdown.includes("Форма обратной связи")));
 });
