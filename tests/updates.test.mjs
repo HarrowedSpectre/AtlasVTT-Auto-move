@@ -59,8 +59,9 @@ test("CHANGELOG.md плагина содержит актуальные верс
 	const text = readFileSync(path.join(root, "CHANGELOG.md"), "utf8");
 	const notes = updates.parseChangelogNotes(text);
 	assert.ok(notes.length >= 5);
-	assert.equal(notes[0].version, "0.1.5");
+	assert.equal(notes[0].version, "0.1.6");
 	assert.ok(notes.some((note) => note.version === "0.1.2"));
-	assert.ok(notes[0].markdown.includes("Atlas Update Hub"));
+	assert.ok(notes[0].markdown.includes("Подсветка токена"));
+	assert.ok(notes.some((note) => note.version === "0.1.5" && note.markdown.includes("Atlas Update Hub")));
 	assert.ok(notes.some((note) => note.version === "0.1.4" && note.markdown.includes("Форма обратной связи")));
 });

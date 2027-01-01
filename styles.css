@@ -701,3 +701,10 @@
 	fill: #f97316;
 	pointer-events: none;
 }
+
+.aam-token-hover {
+	fill: rgba(250, 204, 21, 0.14);
+	stroke: #facc15;
+	stroke-width: 3px;
+	pointer-events: none;
+}

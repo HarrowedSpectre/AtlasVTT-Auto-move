@@ -430,3 +430,36 @@ test("UI: сцены по уровням и запасное чтение ста
 		&& entry.data.routes.some((route) => route.name === "Второй этаж")));
 	c.dispose();
 });
+
+test("UI: подсветка токена при наведении на строку в списке выбора", () => {
+	const { controller: c } = makeController();
+	c.openWith(["t1"], "path");
+	c.svg._rect = { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 };
+	c.renderSvg();
+	assert.equal(c.svg.querySelectorAll("circle").some((el) => el.classList.contains("aam-token-hover")), false);
+
+	const routeName = c.tokenListEl.querySelectorAll(".aam-token-name").find((el) => el.textContent === "Токен 1");
+	assert.ok(routeName);
+	const routeRow = routeName.parentElement.parentElement;
+	routeRow.dispatchEvent({ type: "mouseenter" });
+	assert.equal(c.hoveredTokenId, "t1");
+	c.renderSvg();
+	const routeHover = c.svg.querySelectorAll("circle").find((el) => el.classList.contains("aam-token-hover"));
+	assert.ok(routeHover);
+	assert.equal(routeHover.getAttribute("cx"), "50.0");
+	assert.equal(routeHover.getAttribute("cy"), "50.0");
+	routeRow.dispatchEvent({ type: "mouseleave" });
+	assert.equal(c.hoveredTokenId, null);
+	c.renderSvg();
+	assert.equal(c.svg.querySelectorAll("circle").some((el) => el.classList.contains("aam-token-hover")), false);
+
+	click(c.tabArea);
+	const areaName = c.areaTokenListEl.querySelectorAll(".aam-token-name").find((el) => el.textContent === "Токен 2");
+	assert.ok(areaName);
+	const areaRow = areaName.parentElement.parentElement;
+	areaRow.dispatchEvent({ type: "mouseenter" });
+	assert.equal(c.hoveredTokenId, "t2");
+	areaRow.dispatchEvent({ type: "mouseleave" });
+	assert.equal(c.hoveredTokenId, null);
+	c.dispose();
+});

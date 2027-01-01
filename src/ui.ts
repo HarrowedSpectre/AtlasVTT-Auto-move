@@ -233,6 +233,8 @@ export class AutoMoveController {
 	private cachedView: AtlasViewLike | null = null;
 	private cachedContext: AtlasMapContext | null = null;
 	private cachedContextAt = 0;
+	/** Токен, на строку которого сейчас наведён курсор в списке выбора. */
+	private hoveredTokenId: string | null = null;
 	/** Нужно ли перерисовать SVG на следующем кадре rAF. */
 	private svgDirty = true;
 	private disposed = false;
@@ -779,6 +781,7 @@ export class AutoMoveController {
 		this.collapsed = true;
 		this.drawArmed = false;
 		this.cursorWorld = null;
+		this.hoveredTokenId = null;
 		this.endRectDrag();
 		this.root.classList.add('aam-collapsed');
 		this.applyMiniPosition(this.miniPosition);
@@ -2149,6 +2152,20 @@ export class AutoMoveController {
 					r: 3,
 				}));
 			}
+
+			const hoveredToken = this.hoveredTokenId
+				? this.tokens.find((token) => token.id === this.hoveredTokenId)
+				: undefined;
+			if (hoveredToken) {
+				const center = toSvg(hoveredToken);
+				const sizeCells = Math.max(0.25, (ctx.tokenSizes.get(hoveredToken.id) ?? 1) * 2 - 1);
+				nodes.push(svgEl('circle', {
+					class: 'aam-token-hover',
+					cx: center.x.toFixed(1),
+					cy: center.y.toFixed(1),
+					r: (tokenRadius * sizeCells * 1.08).toFixed(1),
+				}));
+			}
 		}
 		this.svg.replaceChildren(...nodes);
 	}
@@ -2428,12 +2445,26 @@ export class AutoMoveController {
 		this.areasListEl.replaceChildren(...rows);
 	}
 
+	/** Подсветка токена на карте при наведении на строку в списке выбора. */
+	private setHoveredToken(tokenId: string | null): void {
+		if (this.hoveredTokenId === tokenId) return;
+		this.hoveredTokenId = tokenId;
+		this.svgDirty = true;
+	}
+
 	private renderTokenLists(): void {
+		this.hoveredTokenId = null;
 		const selected = this.selectedRoute();
 		const selectedArea = this.selectedArea();
 		const pathRows: HTMLElement[] = [];
 		const areaRows: HTMLElement[] = [];
 		const onMapIds = new Set(this.tokens.map((token) => token.id));
+		const attachTokenHover = (row: HTMLElement, tokenId: string): void => {
+			row.addEventListener('mouseenter', () => this.setHoveredToken(tokenId));
+			row.addEventListener('mouseleave', () => {
+				if (this.hoveredTokenId === tokenId) this.setHoveredToken(null);
+			});
+		};
 		const appendMissing = (
 			rows: HTMLElement[],
 			tokenIds: ReadonlySet<string>,
@@ -2485,6 +2516,7 @@ export class AutoMoveController {
 					const other = routeOfToken(this.routes, token.id);
 					if (other && other.id !== selected.id) row.append(make('span', 'aam-token-other', `→ ${other.name}`));
 					if (selected.tokenIds.has(token.id)) row.append(this.makeTokenSettingsInputs(selected.tokenSettings, token.id));
+					attachTokenHover(row, token.id);
 					pathRows.push(row);
 				}
 			}
@@ -2510,6 +2542,7 @@ export class AutoMoveController {
 					const other = areaOfToken(this.areas, token.id);
 					if (other && other.id !== selectedArea.id) row.append(make('span', 'aam-token-other', `→ ${other.name}`));
 					if (selectedArea.tokenIds.has(token.id)) row.append(this.makeTokenSettingsInputs(selectedArea.tokenSettings, token.id));
+					attachTokenHover(row, token.id);
 					areaRows.push(row);
 				}
 			}
