@@ -43,16 +43,57 @@ export interface AtlasTokensApi {
 	place(moves: readonly AtlasTokenMove[], options?: { readonly moving?: boolean }): void;
 }
 
+export interface AtlasCompanionNote {
+	readonly version: string;
+	readonly date?: string;
+	readonly title?: string;
+	readonly markdown: string;
+}
+
+export interface AtlasCompanionSignIn {
+	readonly id: string;
+	readonly repository: string;
+	readonly needsApi: AtlasApiVersion;
+	readonly icon?: string;
+	readonly notes: readonly AtlasCompanionNote[];
+}
+
+export interface AtlasCompanionsApi {
+	readonly signIn: (companion: AtlasCompanionSignIn) => () => void;
+}
+
 export interface AtlasApi {
 	readonly apiVersion: AtlasApiVersion;
+	/** Максимальная версия API, доступная в этой сборке Atlas (0.4+). */
+	readonly currentApi?: AtlasApiVersion;
 	readonly atlasVersion: string;
+	readonly companions?: AtlasCompanionsApi;
 	readonly tokens: AtlasTokensApi;
 	readonly views: { readonly overlayHost: () => Promise<AtlasOverlayHost | null> };
 }
 
 /** Версия Atlas VTT и API, с которыми протестирован плагин. */
-export const TESTED_ATLAS_VERSION = '0.25.0-beta.0';
+export const TESTED_ATLAS_VERSION = '0.26.3-beta.0';
+export const TESTED_ATLAS_VERSIONS: readonly string[] = Object.freeze(['0.26.2', '0.26.3-beta.0']);
 export const EXPECTED_API_VERSION = Object.freeze({ major: 0, minor: 3 });
+
+function readApiVersion(raw: unknown): AtlasApiVersion | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const version = raw as { major?: unknown; minor?: unknown };
+	const major = typeof version.major === 'number' && Number.isFinite(version.major) ? version.major : null;
+	const minor = typeof version.minor === 'number' && Number.isFinite(version.minor) ? version.minor : null;
+	if (major === null || minor === null) return null;
+	return { major, minor };
+}
+
+function compareApiVersions(a: AtlasApiVersion, b: AtlasApiVersion): number {
+	if (a.major !== b.major) return a.major - b.major;
+	return a.minor - b.minor;
+}
+
+export function formatApiVersion(version: AtlasApiVersion): string {
+	return `${version.major}.${version.minor}`;
+}
 
 export interface AtlasCompatibility {
 	/** Полностью ли совпадают версия Atlas и версия API с протестированными. */
@@ -64,15 +105,18 @@ export interface AtlasCompatibility {
 }
 
 /** Сверяет версии Atlas/API с протестированными; не бросает исключений. */
-export function checkAtlasCompatibility(api: AtlasApi): AtlasCompatibility {
-	const rawVersion = api.apiVersion && typeof api.apiVersion === 'object' ? api.apiVersion : null;
-	const major = typeof rawVersion?.major === 'number' && Number.isFinite(rawVersion.major) ? rawVersion.major : null;
-	const minor = typeof rawVersion?.minor === 'number' && Number.isFinite(rawVersion.minor) ? rawVersion.minor : null;
-	const apiMatches = major === EXPECTED_API_VERSION.major && minor === EXPECTED_API_VERSION.minor;
+export function checkAtlasCompatibility(api: Pick<AtlasApi, 'apiVersion' | 'atlasVersion'> & { readonly currentApi?: AtlasApiVersion }): AtlasCompatibility {
+	const contract = readApiVersion(api.apiVersion);
+	const current = readApiVersion(api.currentApi);
+	const offered = contract && current
+		? (compareApiVersions(current, contract) >= 0 ? current : contract)
+		: (current ?? contract);
+	// Atlas гарантирует, что API в пределах major только расширяется; нужна версия 0.3 или новее.
+	const apiMatches = !!offered && offered.major === EXPECTED_API_VERSION.major && offered.minor >= EXPECTED_API_VERSION.minor;
 	const atlasVersion = typeof api.atlasVersion === 'string' && api.atlasVersion !== '' ? api.atlasVersion : 'unknown';
-	const apiVersion = major !== null && minor !== null ? `${major}.${minor}` : 'unknown';
+	const apiVersion = offered ? formatApiVersion(offered) : 'unknown';
 	return {
-		tested: apiMatches && atlasVersion === TESTED_ATLAS_VERSION,
+		tested: apiMatches && TESTED_ATLAS_VERSIONS.includes(atlasVersion),
 		apiMatches,
 		atlasVersion,
 		apiVersion,
@@ -91,7 +135,7 @@ export function getAtlasApi(app: App): AtlasApi | null {
 	}
 }
 
-// --- Внутренние (непубличные) части Atlas VTT 0.25.0-beta.0, к которым обращается тестовый плагин ---
+// --- Внутренние (непубличные) части Atlas VTT 0.26.x, к которым обращается плагин ---
 
 export interface AtlasViewportLike {
 	toWorld(x: number, y: number): { x: number; y: number };
@@ -130,8 +174,16 @@ export interface AtlasInitiativeEntryLike {
 }
 
 export interface AtlasInitiativeSidesLike {
+	/** Сторона, с которой начинается раунд (для порядка по умолчанию). */
+	first?: string;
 	/** Сторона, которая сейчас ходит; пустая строка — никто не ходит. */
 	active?: string;
+	/** Порядок сторон боя (включая пользовательские). */
+	order?: readonly (string | { id?: string })[];
+	/** Формула броска порядка сторон; без неё стороны ходят в порядке `order`. */
+	roll?: string;
+	/** Броски сторон по раундам: `rolls[round][sideId]`. */
+	rolls?: Record<string, Record<string, number>>;
 }
 
 export interface AtlasInitiativeStateLike {
@@ -145,12 +197,22 @@ export interface AtlasInitiativeStateLike {
 export interface AtlasTokenEntityLike {
 	side?: string;
 	vision?: { enabled?: boolean };
+	/** Множитель размера токена: диаметр = 2*size-1 клеток (по умолчанию 1). */
+	size?: number;
+}
+
+export interface AtlasLevelLike {
+	id?: string;
 }
 
 export interface AtlasStoreStateLike {
 	grid?: AtlasGridState;
 	/** Путь файла сцены/карты — ключ сохранения данных плагина для конкретной сцены. */
 	mapPath?: string | null;
+	/** Уровни сцены; их два и больше только у многоуровневых сцен. */
+	levels?: readonly AtlasLevelLike[];
+	/** Уровень, который сейчас показан (по умолчанию первый). */
+	viewedLevel?: string | null;
 	/** Инициатива Atlas (пошаговый режим распределения ходов). */
 	initiative?: AtlasInitiativeStateLike;
 	objects?: { tokens?: Record<string, AtlasTokenEntityLike> };
@@ -181,15 +243,60 @@ export interface AtlasMapContext {
 	mapPath: string | null;
 	/** Инициатива Atlas (пошаговый режим распределения ходов) или null, если её нет. */
 	initiative: AtlasInitiativeStateLike | null;
-	/** Сторона каждого токена карты (`players`/`opponents`/своя) — для боя по сторонам. */
+	/** Сторона каждого токена карты (`players`/`opponents`/пользовательская сторона боя). */
 	tokenSides: ReadonlyMap<string, string>;
+	/** Размеры токенов (`objects.tokens[id].size`) для подсветки. */
+	tokenSizes: ReadonlyMap<string, number>;
 }
 
-const BUILT_IN_SIDES: readonly string[] = ['players', 'opponents'];
+function sideIdOf(ref: unknown): string | null {
+	if (typeof ref === 'string') return ref === '' ? null : ref;
+	if (ref && typeof ref === 'object') {
+		const id = (ref as { id?: unknown }).id;
+		if (typeof id === 'string' && id !== '') return id;
+	}
+	return null;
+}
 
-function tokenSide(token: AtlasTokenEntityLike | undefined): string {
+/** Стороны боя в порядке хода (или встроенные players/opponents без `order`). */
+export function knownSideIds(sides: AtlasInitiativeSidesLike | null | undefined): string[] {
+	const ordered = Array.isArray(sides?.order)
+		? sides.order.map(sideIdOf).filter((id): id is string => id !== null)
+		: [];
+	if (ordered.length > 0) return ordered;
+	return sides?.first === 'opponents' ? ['opponents', 'players'] : ['players', 'opponents'];
+}
+
+function rollScore(rolls: Record<string, number>, id: string): number {
+	const value = rolls[id];
+	return typeof value === 'number' && Number.isFinite(value) ? value : -Infinity;
+}
+
+/**
+ * Стороны, которые ходят сейчас: при бросках порядка — все стороны с равным лучшим результатом,
+ * как `activeSides` в Atlas; без бросков — одна активная сторона.
+ */
+export function activeSideIds(sides: AtlasInitiativeSidesLike | null | undefined, round: number): string[] {
+	const active = typeof sides?.active === 'string' ? sides.active : '';
+	if (!sides || active === '') return [];
+	const rolls = sides.roll && sides.rolls && typeof sides.rolls === 'object'
+		? sides.rolls[String(round)]
+		: undefined;
+	if (!rolls || typeof rolls !== 'object') return [active];
+	const sorted = [...knownSideIds(sides)].sort((a, b) => rollScore(rolls, b) - rollScore(rolls, a));
+	const groups: string[][] = [];
+	for (const id of sorted) {
+		const total = rollScore(rolls, id);
+		const last = groups[groups.length - 1];
+		if (last && Number.isFinite(total) && rollScore(rolls, last[0]!) === total) last.push(id);
+		else groups.push([id]);
+	}
+	return groups.find((group) => group.includes(active)) ?? [active];
+}
+
+function tokenSide(token: AtlasTokenEntityLike | undefined, knownSides: readonly string[]): string {
 	if (!token) return 'opponents';
-	if (typeof token.side === 'string' && token.side !== '') return token.side;
+	if (typeof token.side === 'string' && token.side !== '' && knownSides.includes(token.side)) return token.side;
 	return token.vision?.enabled === true ? 'players' : 'opponents';
 }
 
@@ -202,8 +309,7 @@ export function readInitiative(state: AtlasStoreStateLike | null | undefined): A
 export function readTokenSide(state: AtlasStoreStateLike | null | undefined, tokenId: string): string | null {
 	const entity = state?.objects?.tokens?.[tokenId];
 	if (!entity) return null;
-	const side = tokenSide(entity);
-	return BUILT_IN_SIDES.includes(side) ? side : 'opponents';
+	return tokenSide(entity, knownSideIds(readInitiative(state)?.sides));
 }
 
 function isAtlasView(view: unknown): view is AtlasViewLike {
@@ -223,7 +329,7 @@ export function getActiveAtlasView(app: App): AtlasViewLike | null {
 	return null;
 }
 
-/** Ключ сцены Atlas-вью (путь файла карты) или null, если карта ещё не загружена. */
+/** Путь файла карты Atlas-вью или null, если карта ещё не загружена. */
 export function atlasViewMapPath(view: AtlasViewLike): string | null {
 	try {
 		const mapPath = view.store?.getState?.()?.mapPath;
@@ -231,6 +337,25 @@ export function atlasViewMapPath(view: AtlasViewLike): string | null {
 	} catch {
 		return null;
 	}
+}
+
+/** Ключ сцены для сохранения данных плагина: `mapPath`, а для многоуровневой сцены — `mapPath#levelId`. */
+export function atlasViewSceneKey(view: AtlasViewLike): string | null {
+	const mapPath = atlasViewMapPath(view);
+	if (!mapPath) return null;
+	let state: AtlasStoreStateLike | null = null;
+	try {
+		state = view.store?.getState?.() ?? null;
+	} catch {
+		state = null;
+	}
+	const levels = Array.isArray(state?.levels) ? state.levels : [];
+	if (levels.length <= 1) return mapPath;
+	const viewed = typeof state?.viewedLevel === 'string' && state.viewedLevel !== '' ? state.viewedLevel : null;
+	const levelId = viewed && levels.some((level) => level?.id === viewed)
+		? viewed
+		: levels.find((level) => typeof level?.id === 'string' && level.id !== '')?.id ?? null;
+	return levelId ? `${mapPath}#${levelId}` : mapPath;
 }
 
 /**
@@ -288,13 +413,18 @@ export function getMapContextForView(view: AtlasViewLike | null): AtlasMapContex
 	} catch {
 		history = null;
 	}
+	const initiative = readInitiative(state);
+	const knownSides = knownSideIds(initiative?.sides);
 	const tokenSides = new Map<string, string>();
+	const tokenSizes = new Map<string, number>();
 	const entities = state.objects?.tokens;
 	if (entities && typeof entities === 'object') {
 		for (const [id, entity] of Object.entries(entities)) {
 			if (!entity || typeof entity !== 'object') continue;
-			const side = tokenSide(entity);
-			tokenSides.set(id, BUILT_IN_SIDES.includes(side) ? side : 'opponents');
+			tokenSides.set(id, tokenSide(entity, knownSides));
+			if (typeof entity.size === 'number' && Number.isFinite(entity.size) && entity.size > 0) {
+				tokenSizes.set(id, entity.size);
+			}
 		}
 	}
 	return {
@@ -305,8 +435,9 @@ export function getMapContextForView(view: AtlasViewLike | null): AtlasMapContex
 		grid,
 		history,
 		mapPath: typeof state.mapPath === 'string' && state.mapPath !== '' ? state.mapPath : null,
-		initiative: readInitiative(state),
+		initiative,
 		tokenSides,
+		tokenSizes,
 	};
 }
 

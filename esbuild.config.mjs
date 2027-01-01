@@ -40,6 +40,7 @@ build({
 		"@lezer/lr",
 	],
 	format: "cjs",
+	loader: { ".md": "text" },
 	target: "es2022",
 	logLevel: "info",
 	sourcemap: prod ? false : "inline",

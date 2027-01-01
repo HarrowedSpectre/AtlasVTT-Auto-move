@@ -4,6 +4,7 @@ import {
 	EXPECTED_API_VERSION,
 	TESTED_ATLAS_VERSION,
 	atlasViewMapPath,
+	atlasViewSceneKey,
 	checkAtlasCompatibility,
 	getActiveAtlasView,
 	getAtlasApi,
@@ -13,6 +14,8 @@ import { resolveLanguage, setLanguage, t } from './i18n';
 import type { StoredScene } from './scenes';
 import type { AutoMoveMode, AutoMoveSettings, MiniPosition } from './ui';
 import { AutoMoveController } from './ui';
+import { buildCompanionSignIn } from './updates';
+import changelogText from '../CHANGELOG.md';
 
 const DEFAULT_SETTINGS: AutoMoveSettings = {
 	speedCellsPerSec: 6,
@@ -50,6 +53,7 @@ export default class AtlasAutoMovePlugin extends Plugin {
 	private sceneSaveTimer: number | null = null;
 	private menuRemovers: Array<() => void> = [];
 	private registeredApi: AtlasApi | null = null;
+	private companionSignOut: (() => void) | null = null;
 	private autoOpenPending = false;
 	private lastAutoOpenAttempt = 0;
 	private lastCompatibilityKey = '';
@@ -71,6 +75,7 @@ export default class AtlasAutoMovePlugin extends Plugin {
 
 	onunload(): void {
 		this.unregisterMenus();
+		this.unregisterCompanionSignIn();
 		for (const controller of [...this.controllers.values()]) controller.dispose();
 		this.controllers.clear();
 		if (this.sceneSaveTimer !== null) {
@@ -182,9 +187,13 @@ export default class AtlasAutoMovePlugin extends Plugin {
 		const api = getAtlasApi(this.app);
 		if (api !== this.registeredApi) {
 			this.unregisterMenus();
+			this.unregisterCompanionSignIn();
 			this.registeredApi = api;
 			this.lastCompatibilityKey = '';
-			if (api) this.registerMenus(api);
+			if (api) {
+				this.registerMenus(api);
+				this.registerCompanionSignIn(api);
+			}
 		}
 		if (api) this.ensureCompatibilityNotice(api);
 		this.ensureAutoOpen(api);
@@ -244,7 +253,11 @@ export default class AtlasAutoMovePlugin extends Plugin {
 		const view = getActiveAtlasView(this.app);
 		if (!view) return;
 		const mapPath = atlasViewMapPath(view);
-		if (!mapPath || !this.sceneHasSavedData(mapPath)) return;
+		const sceneKey = atlasViewSceneKey(view);
+		if (!sceneKey) return;
+		const hasSavedData = this.sceneHasSavedData(sceneKey)
+			|| (mapPath !== null && mapPath !== sceneKey && this.sceneHasSavedData(mapPath));
+		if (!hasSavedData) return;
 		const parent = view.containerEl?.parentElement ?? view.containerEl ?? null;
 		if (parent) {
 			for (const controller of this.controllers.values()) {
@@ -279,6 +292,29 @@ export default class AtlasAutoMovePlugin extends Plugin {
 			} catch {
 				/* ignore */
 			}
+		}
+	}
+
+	/** Подписывает плагин в Atlas Update Hub (API 0.4+), чтобы Atlas показывал его обновления и заметки. */
+	private registerCompanionSignIn(api: AtlasApi): void {
+		const companions = api.companions;
+		if (!companions || typeof companions.signIn !== 'function') return;
+		try {
+			const remove = companions.signIn(buildCompanionSignIn(this.manifest, changelogText));
+			this.companionSignOut = typeof remove === 'function' ? remove : null;
+		} catch (error) {
+			console.warn('[atlas-auto-move] Atlas Update Hub sign-in failed:', error);
+		}
+	}
+
+	private unregisterCompanionSignIn(): void {
+		const remove = this.companionSignOut;
+		this.companionSignOut = null;
+		if (!remove) return;
+		try {
+			remove();
+		} catch {
+			/* ignore */
 		}
 	}
 

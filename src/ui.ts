@@ -3,7 +3,8 @@ import type { Area } from './areas';
 import { addArea, areaOfToken, assignAreaToken, removeArea, unassignAreaToken } from './areas';
 import type { AtlasApi, AtlasMapContext, AtlasOverlayHost, AtlasStoreStateLike, AtlasTokenHandle, AtlasViewLike } from './atlas';
 import {
-	atlasViewMapPath,
+	activeSideIds,
+	atlasViewSceneKey,
 	clientToWorld,
 	findAtlasView,
 	getMapContextForView,
@@ -879,10 +880,19 @@ export class AutoMoveController {
 	private currentSceneKey(): string | null {
 		try {
 			const view = this.currentAtlasView();
-			return view ? atlasViewMapPath(view) : null;
+			return view ? atlasViewSceneKey(view) : null;
 		} catch {
 			return null;
 		}
+	}
+
+	/** Читает сцену по ключу, а для уровня без своей записи — старую общую запись по mapPath. */
+	private readSceneData(key: string): unknown {
+		const exact = this.readScene(key);
+		if (exact !== null && exact !== undefined) return exact;
+		const hash = key.lastIndexOf('#');
+		if (hash > 0) return this.readScene(key.slice(0, hash));
+		return exact;
 	}
 
 	private syncScene(): boolean {
@@ -910,7 +920,7 @@ export class AutoMoveController {
 		this.areas = [];
 		this.selectedAreaId = null;
 		if (key !== null) {
-			const raw = this.readScene(key);
+			const raw = this.readSceneData(key);
 			if (raw !== null && raw !== undefined) {
 				const stored = restoreScene(raw);
 				if (stored.routes.length > 0) {
@@ -1416,22 +1426,23 @@ export class AutoMoveController {
 		if (mode === 'stop') {
 			return { active: true, tokenIds: new Set(), stopAll: true };
 		}
+		const round = typeof initiative.round === 'number' ? initiative.round : 0;
 		const turnKey = (activeIds: ReadonlySet<string>): string | null => {
 			if (activeIds.size === 0) return null;
-			const round = typeof initiative.round === 'number' ? initiative.round : 0;
 			return `${round}|${[...activeIds].sort().join(',')}`;
 		};
 		const tokenIds = new Set<string>();
 		const entries = Array.isArray(initiative.entries) ? initiative.entries : [];
 		const sides = initiative.sides && typeof initiative.sides === 'object' ? initiative.sides : null;
 		if (sides) {
-			const activeSide = typeof sides.active === 'string' ? sides.active : '';
-			if (activeSide !== '') {
+			const activeSides = new Set(activeSideIds(sides, round));
+			if (activeSides.size > 0) {
 				for (const entry of entries) {
 					if (!entry || entry.sitsOut === true || entry.delayed === true) continue;
 					const tokenId = entry.tokenId;
 					if (typeof tokenId !== 'string' || tokenId === '') continue;
-					if (readTokenSide(state, tokenId) === activeSide) tokenIds.add(tokenId);
+					const side = readTokenSide(state, tokenId);
+					if (side !== null && activeSides.has(side)) tokenIds.add(tokenId);
 				}
 			}
 			return {
@@ -1978,11 +1989,12 @@ export class AutoMoveController {
 					const token = this.tokens.find((item) => item.id === tokenId);
 					if (!token) continue;
 					const center = toSvg(token);
+					const sizeCells = Math.max(0.25, (ctx.tokenSizes.get(tokenId) ?? 1) * 2 - 1);
 					nodes.push(svgEl('circle', {
 						class: `aam-token-highlight${strong ? ' is-selected' : ''}`,
 						cx: center.x.toFixed(1),
 						cy: center.y.toFixed(1),
-						r: (tokenRadius * (strong ? 1 : 0.85)).toFixed(1),
+						r: (tokenRadius * sizeCells * (strong ? 1 : 0.85)).toFixed(1),
 						style: `stroke:${color};`,
 					}));
 				}
@@ -2123,11 +2135,12 @@ export class AutoMoveController {
 
 			for (const target of this.engine.activeTargets()) {
 				const point = toSvg({ x: target.x, y: target.y });
+				const sizeCells = Math.max(0.25, (ctx.tokenSizes.get(target.tokenId) ?? 1) * 2 - 1);
 				nodes.push(svgEl('circle', {
 					class: 'aam-target-ring',
 					cx: point.x.toFixed(1),
 					cy: point.y.toFixed(1),
-					r: 11,
+					r: (11 * sizeCells).toFixed(1),
 				}));
 				nodes.push(svgEl('circle', {
 					class: 'aam-target-dot',

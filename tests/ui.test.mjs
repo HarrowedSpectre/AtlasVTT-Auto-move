@@ -212,7 +212,7 @@ function makeController(options = {}) {
 		host: { el: hostEl, onGone: () => () => {}, setModal: () => {} },
 		getSettings: () => settings,
 		patchSettings: (patch) => Object.assign(settings, patch),
-		readScene: () => options.scene ?? null,
+		readScene: (key) => (options.readScene ? options.readScene(key) : (options.scene ?? null)),
 		saveScene: (key, data, immediate) => saved.push({ key, data, immediate }),
 		onClosed: () => {},
 	});
@@ -350,5 +350,83 @@ test("UI-сценарий области: переименование, верш
 	click(buttonByText(c.areasListEl, "⧉"));
 	assert.equal(c.areas.length, 2);
 	assert.equal(c.areas[1].name, "Логово (копия)");
+	c.dispose();
+});
+
+test("UI: бой по сторонам — пользовательская сторона и равные броски", () => {
+	const { controller: c, state } = makeController();
+	state.objects.tokens.t1.side = "goblins";
+	state.objects.tokens.t2.side = "opponents";
+	state.initiative = {
+		isActive: true,
+		round: 1,
+		entries: [{ tokenId: "t1" }, { tokenId: "t2" }],
+		sides: {
+			active: "goblins",
+			first: "players",
+			order: [{ id: "players" }, { id: "goblins" }, { id: "opponents" }],
+			roll: "1d6",
+			rolls: { "1": { players: 1, goblins: 6, opponents: 6 } },
+		},
+	};
+	const tied = c.turnGate();
+	assert.ok(tied);
+	assert.deepEqual([...tied.tokenIds].sort(), ["t1", "t2"]);
+	state.initiative.sides.rolls["1"].opponents = 2;
+	const alone = c.turnGate();
+	assert.ok(alone);
+	assert.deepEqual([...alone.tokenIds], ["t1"]);
+	c.dispose();
+});
+
+test("UI: подсветка привязанного токена учитывает его размер", () => {
+	const { controller: c, state } = makeController();
+	state.objects.tokens.t1.size = 1.5;
+	c.openWith(["t1"], "path");
+	const route = c.routes.find((item) => item.tokenIds.has("t1"));
+	assert.ok(route);
+	route.points = [{ x: 0, y: 0 }, { x: 100, y: 0 }];
+	c.lastRoutesSig = "";
+	c.svg._rect = { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 };
+	c.updateUi();
+	c.renderSvg();
+	const highlight = c.svg.querySelectorAll("circle").find((el) => el.classList.contains("aam-token-highlight"));
+	assert.ok(highlight);
+	const radius = Number(highlight.getAttribute("r"));
+	assert.ok(radius > 30, `ожидался увеличенный радиус, получено ${radius}`);
+	c.dispose();
+});
+
+test("UI: сцены по уровням и запасное чтение старой общей сцены", () => {
+	const oldScene = {
+		routes: [{
+			id: "r-old",
+			name: "Старая сцена",
+			color: "#3b82f6",
+			points: [{ x: 0, y: 0 }, { x: 100, y: 0 }],
+			tokenIds: [],
+			loop: false,
+			reverse: false,
+			moveMode: "speed",
+			speedCellsPerSec: 6,
+			stepSeconds: 1,
+		}],
+		areas: [],
+	};
+	const { controller: c, state, saved } = makeController({
+		readScene: (key) => (key === "ui-test.atlasmap" ? oldScene : null),
+	});
+	assert.equal(c.sceneKey, "ui-test.atlasmap");
+	assert.equal(c.routes[0].name, "Старая сцена");
+	state.levels = [{ id: "l1" }, { id: "l2" }];
+	state.viewedLevel = "l2";
+	assert.equal(c.syncScene(), true);
+	assert.equal(c.sceneKey, "ui-test.atlasmap#l2");
+	assert.equal(c.routes[0].name, "Старая сцена");
+	assert.ok(saved.some((entry) => entry.key === "ui-test.atlasmap"));
+	c.routeNameInput.value = "Второй этаж";
+	change(c.routeNameInput);
+	assert.ok(saved.some((entry) => entry.key === "ui-test.atlasmap#l2"
+		&& entry.data.routes.some((route) => route.name === "Второй этаж")));
 	c.dispose();
 });
